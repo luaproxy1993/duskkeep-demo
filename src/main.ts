@@ -374,7 +374,7 @@ function stepMatch(frameDt: number, controls: Controls): void {
 }
 
 function held(controls: Controls): Controls {
-  return { ...controls, skill: false, rally: false, group: 0, swapMelee: false, swapRanged: false, bank: false };
+  return { ...controls, skill: false, rally: false, group: 0, choicePick: -1, swapMelee: false, swapRanged: false, bank: false };
 }
 
 function commitIfNeeded(): void {
@@ -928,39 +928,46 @@ function syncHud(): void {
 }
 
 function syncChoices(): void {
-  // Only show compact branch pills when standing on a multi-branch upgrade pad (2+ choices)
+  // Multi-option pads (2+ choices) show a tap-to-choose menu; nothing builds until a card is tapped.
   const actions = match.state.actions.length > 1 ? match.state.actions : [];
   const sig = actions.map((action) => action.key + ":" + action.cost).join("|");
   if (sig !== choiceSig) {
     choiceSig = sig;
     ui.choices.replaceChildren();
+    if (actions.length) {
+      const head = document.createElement("div");
+      head.className = "choice-head";
+      head.textContent = text("选择要建造的内容", "Choose what to build");
+      ui.choices.appendChild(head);
+    }
     actions.forEach((action, index) => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "choice";
       btn.dataset.choice = String(index);
       const info = copy.action(action);
+      const top = document.createElement("span");
+      top.className = "choice-top";
+      const num = document.createElement("i");
+      num.textContent = String(index + 1);
       const name = document.createElement("b");
       name.textContent = info.label;
-      const cost = document.createElement("small");
-      cost.textContent = `${action.cost} ${copy.gold}`;
-      const meter = document.createElement("div");
-      meter.className = "meter";
-      const fill = document.createElement("span");
-      meter.appendChild(fill);
+      const cost = document.createElement("em");
+      cost.textContent = action.cost + " " + copy.gold;
+      top.append(num, name, cost);
+      const detail = document.createElement("small");
+      detail.textContent = info.detail;
       btn.title = info.detail;
-      btn.append(name, cost, meter);
+      btn.append(top, detail);
       ui.choices.appendChild(btn);
     });
   }
-  const nodes = ui.choices.querySelectorAll<HTMLButtonElement>(".choice");
+  const nodes = ui.choices.querySelectorAll(".choice");
   nodes.forEach((btn, index) => {
     const action = actions[index];
-    btn.classList.toggle("armed", index === match.state.arm);
-    btn.disabled = !action || match.state.gold < action.cost;
-    const fill = btn.querySelector("span");
-    const p = match.state.hold && match.state.hold.mode === "build" && index === match.state.arm ? match.state.hold.p : 0;
-    if (fill) fill.style.width = `${Math.round(p * 100)}%`;
+    const afford = Boolean(action) && match.state.gold >= action.cost;
+    btn.classList.toggle("poor", !afford);
+    btn.setAttribute("aria-disabled", afford ? "false" : "true");
   });
 }
 
@@ -1142,17 +1149,16 @@ function mountUi(): {
     paintMenu();
     document.body.dataset.mode = "menu";
   });
+  // A tap on a choice card locks that option in immediately (no hold needed).
   choices.addEventListener("pointerdown", (event) => {
     const btn = (event.target as HTMLElement).closest<HTMLElement>("[data-choice]");
     if (!btn) return;
     event.preventDefault();
-    input.choiceHold = Number(btn.dataset.choice);
+    event.stopPropagation();
+    if (btn.getAttribute("aria-disabled") === "true") return;
+    input.pickChoice(Number(btn.dataset.choice));
   });
-  const clearChoice = () => {
-    input.choiceHold = -1;
-  };
-  choices.addEventListener("pointerup", clearChoice);
-  choices.addEventListener("pointercancel", clearChoice);
+  choices.addEventListener("touchstart", (event) => event.stopPropagation(), { passive: true });
   menu.addEventListener("click", onMenuClick);
   menu.addEventListener("change", onMenuChange);
   q<HTMLButtonElement>("retryBtn").addEventListener("click", () => startPlay(true));

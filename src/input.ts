@@ -8,6 +8,7 @@ export function emptyControls(): Controls {
     buildButton: false,
     nightButton: false,
     choiceHold: -1,
+    choicePick: -1,
     skill: false,
     rally: false,
     group: 0,
@@ -24,6 +25,7 @@ export class InputController {
   buildButton = false;
   nightButton = false;
   choiceHold = -1;
+  choicePick = -1;
   skill = false;
   rally = false;
   group: 0 | 1 | 2 | 3 | 4 = 0;
@@ -40,6 +42,10 @@ export class InputController {
     window.addEventListener("keydown", (event) => {
       if (event.repeat) return;
       this.keys.add(event.code);
+      if (this.choiceMode) {
+        const digit = ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5"].indexOf(event.code);
+        if (digit >= 0) this.choicePick = digit;
+      }
       if (event.code === "ShiftLeft" || event.code === "ShiftRight" || event.code === "KeyQ") this.skill = true;
       if (event.code === "KeyR") this.rally = true;
       if (event.code === "KeyZ") this.swapMelee = true;
@@ -109,6 +115,10 @@ export class InputController {
     el.addEventListener("pointercancel", end);
   }
 
+  pickChoice(index: number): void {
+    this.choicePick = index;
+  }
+
   snapshot(): Controls {
     let sx = this.stickX;
     let sy = this.stickY;
@@ -133,6 +143,7 @@ export class InputController {
       buildButton: this.buildButton,
       nightButton: this.nightButton,
       choiceHold: choice,
+      choicePick: this.choicePick,
       skill: this.skill,
       rally: this.rally,
       group: this.group,
@@ -143,6 +154,7 @@ export class InputController {
   }
 
   endFrame(): void {
+    this.choicePick = -1;
     this.skill = false;
     this.rally = false;
     this.group = 0;

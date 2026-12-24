@@ -115,6 +115,8 @@ export interface Controls {
   buildButton: boolean;
   nightButton: boolean;
   choiceHold: number;
+  /** Latched index of a tapped/pressed choice; consumed once by the sim. */
+  choicePick: number;
   skill: boolean;
   rally: boolean;
   group: 0 | 1 | 2 | 3 | 4;

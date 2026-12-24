@@ -816,8 +816,25 @@ export class Match {
     }
     s.focusPad = focus?.id ?? null;
     s.actions = focus ? this.actionsFor(focus.id) : [];
-    if (controls.choiceHold >= 0 && controls.choiceHold < s.actions.length) s.arm = controls.choiceHold;
-    if (focus && s.actions.length > 0) {
+    // Multi-option pads never build on their own: the player must tap a card (or press 1-5).
+    if (focus && s.actions.length > 1) {
+      const pick = controls.choicePick;
+      s.arm = -1;
+      if (pick >= 0 && pick < s.actions.length) {
+        const chosen = s.actions[pick];
+        if (s.gold >= chosen.cost) {
+          s.arm = pick;
+          this.apply(focus.id, chosen);
+        } else if (this.goldNag <= 0) {
+          this.say("no-gold");
+          s.shake = 0.2;
+          this.goldNag = 1.1;
+        }
+      }
+      s.hold = null;
+      return;
+    }
+    if (focus && s.actions.length === 1) {
       const idx = clamp(s.arm, 0, s.actions.length - 1);
       const action = s.actions[idx];
       if (s.gold >= action.cost) {
