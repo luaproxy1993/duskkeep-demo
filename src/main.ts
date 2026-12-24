@@ -19,6 +19,8 @@ import {
   totalStars,
   weaponUnlocked,
   writeSave,
+  buildSeededChallenge,
+  type SeededChallenge,
 } from "./save";
 import { Match, type Actor, type MatchOpts } from "./sim";
 import { BIOMES, createTerrain, type TerrainField } from "./terrain";
@@ -97,6 +99,8 @@ let helpOpen = false;
 let pauseOpen = false;
 let committed = false;
 let snap = true;
+let camFull = false;
+let activeChallenge: SeededChallenge | null = null;
 let lookX = 0;
 let lookY = 0;
 let lookZ = 0;
@@ -136,6 +140,7 @@ installContextGuard();
 window.__dusk = {
   mode: () => document.body.dataset.mode ?? "menu",
   start: (levelId: number) => {
+    activeChallenge = null;
     if (!LEVELS.some((level) => level.id === levelId)) return;
     selected = levelId;
     startPlay(true);
@@ -183,6 +188,9 @@ window.__dusk = {
   foes: () => match.state.actors.filter((a) => a.side === "enemy" && a.alive).map((a) => ({ id: a.id, kind: a.kind, x: a.x, z: a.z, hp: a.hp })),
   buildingsDetail: () => match.state.buildings.map((b) => ({ padId: b.padId, kind: b.kind, unit: b.unit, alive: b.alive, hp: b.hp })),
   selfTest: () => selfTest(),
+  cameraMode: () => (camFull ? "full" : "follow"),
+  setCameraMode: (mode: "follow" | "full") => setCameraMode(mode === "full"),
+  startChallenge: (kind: "daily" | "weekly") => startChallenge(kind),
   state: () => ({
     phase: match.state.phase,
     gold: match.state.gold,
@@ -246,8 +254,28 @@ function firstUnlocked(): number {
   return pick;
 }
 
-function optsFor(level: LevelDef): MatchOpts {
+function optsFor(level: LevelDef, challenge: SeededChallenge | null = null): MatchOpts {
   sanitizeLoadout(save);
+  if (challenge) {
+    return {
+      level,
+      weapon: challenge.weapon,
+      perks: [...challenge.perks],
+      mutators: [...challenge.mutators],
+      unlockAll: true,
+      hasCross: true,
+      hasKnight: true,
+      hasFire: true,
+      hasGolem: true,
+      houseBranch: true,
+      millOpen: true,
+      towerBranch: true,
+      wallBranch: true,
+      castleBranch: true,
+      endless: false,
+      tutorial: false,
+    };
+  }
   return {
     level,
     weapon: save.weapon,
@@ -268,7 +296,7 @@ function optsFor(level: LevelDef): MatchOpts {
   };
 }
 
-function loadLevel(id: number): void {
+function loadLevel(id: number, challenge: SeededChallenge | null = null): void {
   const level = getLevel(id);
   selected = id;
   if (scenery) {
@@ -279,7 +307,7 @@ function loadLevel(id: number): void {
   scenery = buildScenery(level, terrain, isMobile());
   scene.add(scenery);
   clearDyn();
-  match = new Match(optsFor(level));
+  match = new Match(optsFor(level, challenge));
   committed = false;
   choiceSig = "";
   resultSig = "";
@@ -316,16 +344,43 @@ function clearPreviews(): void {
   previewSig = "";
 }
 
+function setCameraMode(full: boolean): void {
+  camFull = full;
+  const btn = document.getElementById("camBtn");
+  if (btn) {
+    btn.classList.toggle("on", camFull);
+    btn.setAttribute("aria-pressed", String(camFull));
+    btn.dataset.camMode = camFull ? "full" : "follow";
+    btn.textContent = camFull ? `👑 ${copy.camFollow}` : `🗺 ${copy.camFull}`;
+  }
+}
+
 function startPlay(force = false): void {
-  if (!force && !levelUnlocked(selected, save)) return;
-  loadLevel(selected);
+  if (!activeChallenge && !force && !levelUnlocked(selected, save)) return;
+  loadLevel(selected, activeChallenge);
   playing = true;
+  setCameraMode(false);
   setHelp(false);
   setPause(false);
   audio.unlock();
   document.body.dataset.mode = "play";
   snap = true;
   aimCamera(0);
+}
+
+function startChallenge(kind: "daily" | "weekly"): void {
+  activeChallenge = buildSeededChallenge(kind);
+  selected = activeChallenge.levelId;
+  startPlay(true);
+}
+
+function startEndless(): void {
+  if (!save.unlockAll && !save.cleared.includes(10)) return;
+  activeChallenge = null;
+  save.endless = true;
+  writeSave(save);
+  selected = 10;
+  startPlay(true);
 }
 
 function ensurePlay(): void {
@@ -345,6 +400,8 @@ function loop(now: number): void {
     input.endFrame();
     for (const event of match.consumeEvents()) audio.play(event.t);
     commitIfNeeded();
+  } else {
+    input.dropLatches();
   }
   audio.setNight(match.state.phase === "night" || match.state.phase === "dusk" || match.state.phase === "lose");
   audio.update(dt);
@@ -374,20 +431,40 @@ function stepMatch(frameDt: number, controls: Controls): void {
 }
 
 function held(controls: Controls): Controls {
-  return { ...controls, skill: false, rally: false, group: 0, choicePick: -1, swapMelee: false, swapRanged: false, bank: false };
+  return {
+    ...controls,
+    skill: false,
+    rally: false,
+    group: 0,
+    choicePick: -1,
+    swapMelee: false,
+    swapRanged: false,
+    bank: false,
+    confirmBuild: false,
+    undoBuild: false,
+  };
 }
 
 function commitIfNeeded(): void {
   const result = match.state.result;
   if (!result || committed) return;
   committed = true;
-  if (result.win) {
-    if (!save.cleared.includes(match.level.id)) save.cleared.push(match.level.id);
-    const key = String(match.level.id);
-    save.stars[key] = Math.max(save.stars[key] || 0, result.stars);
-    save.scores[key] = Math.max(save.scores[key] || 0, result.score);
+  if (activeChallenge) {
+    const bucket = activeChallenge.kind === "daily" ? save.dailyBest : save.weeklyBest;
+    const prev = bucket[activeChallenge.key] ?? { wave: 0, stars: 0 };
+    bucket[activeChallenge.key] = {
+      wave: Math.max(prev.wave, result.nights),
+      stars: Math.max(prev.stars, result.win ? result.stars : 0),
+    };
+  } else {
+    if (result.win) {
+      if (!save.cleared.includes(match.level.id)) save.cleared.push(match.level.id);
+      const key = String(match.level.id);
+      save.stars[key] = Math.max(save.stars[key] || 0, result.stars);
+      save.scores[key] = Math.max(save.scores[key] || 0, result.score);
+    }
+    if (result.commandPost) save.commandPost = true;
   }
-  if (result.commandPost) save.commandPost = true;
   sanitizeLoadout(save);
   writeSave(save);
 }
@@ -806,9 +883,10 @@ function aimCamera(dt: number): void {
   const h = app!.clientHeight || 1;
   const portrait = w < h;
   const menu = !playing;
+  const full = !menu && camFull;
   const king = match.state.king;
-  const tx = menu ? match.level.castle.x + 1.2 : king.x;
-  const tz = menu ? match.level.castle.z : king.z;
+  const tx = menu ? match.level.castle.x + 1.2 : full ? 0 : king.x;
+  const tz = menu ? match.level.castle.z : full ? 0 : king.z;
   const ty = Math.max(-0.4, terrain.height(tx, tz)) + 0.35;
   if (snap) {
     lookX = tx;
@@ -816,16 +894,16 @@ function aimCamera(dt: number): void {
     lookZ = tz;
     snap = false;
   } else {
-    const k = 1 - Math.exp(-Math.max(dt, 0.001) * (menu ? 2.2 : 4.2));
+    const k = 1 - Math.exp(-Math.max(dt, 0.001) * (menu ? 2.2 : full ? 5.5 : 4.2));
     lookX += (tx - lookX) * k;
     lookY += (ty - lookY) * k;
     lookZ += (tz - lookZ) * k;
   }
-  const elev = ((portrait ? 58 : 50) * Math.PI) / 180;
+  const elev = ((full ? 62 : portrait ? 58 : 50) * Math.PI) / 180;
   const yaw = 0.74;
-  const dist = 46;
+  const dist = full ? 54 : 46;
   const sway = menu && !reduce ? Math.sin(time * 0.0003) * 0.7 : 0;
-  const shake = match.state.shake;
+  const shake = full ? match.state.shake * 0.35 : match.state.shake;
   const jx = Math.sin(time * 0.05) * shake * 0.6;
   const jz = Math.cos(time * 0.043) * shake * 0.6;
   camera.position.set(
@@ -834,8 +912,21 @@ function aimCamera(dt: number): void {
     lookZ + Math.sin(yaw) * Math.cos(elev) * dist + jz,
   );
   camera.lookAt(lookX, lookY, lookZ);
-  const halfW = menu ? (portrait ? 13.2 : 19.5) : portrait ? 10.4 : isMobile() ? 15 : 17.4;
   const aspect = w / Math.max(1, h);
+  let halfW = menu
+    ? portrait
+      ? 14.2
+      : 19.5
+    : full
+      ? portrait
+        ? 21.8
+        : 24.5
+      : portrait
+        ? 14.6
+        : isMobile()
+          ? 16.8
+          : 17.8;
+  if (full && halfW / aspect < 16.5) halfW = 16.5 * aspect;
   camera.left = -halfW;
   camera.right = halfW;
   camera.top = halfW / aspect;
@@ -907,9 +998,16 @@ function mixHex(out: THREE.Color, a: string, b: string, t: number): void {
 function syncHud(): void {
   const state = match.state;
   ui.gold.textContent = `🪙 ${state.gold}`;
+  const chalTag = activeChallenge
+    ? activeChallenge.kind === "daily"
+      ? text("日挑·", "Daily·")
+      : text("周挑·", "Weekly·")
+    : state.endless
+      ? text("长夜·", "Endless·")
+      : "";
   const waveBase = state.endless
-    ? `${text("波次", "Wave")} ${state.night}`
-    : `${text("波次", "Wave")} ${state.night}/${state.nightTotal}`;
+    ? `${chalTag}${text("波次", "Wave")} ${state.night}`
+    : `${chalTag}${text("波次", "Wave")} ${state.night}/${state.nightTotal}`;
   ui.night.textContent = state.phase === "dawn" && state.nextWaveIn > 0.2
     ? `${waveBase} · ${Math.ceil(state.nextWaveIn)}s`
     : waveBase;
@@ -928,9 +1026,15 @@ function syncHud(): void {
 }
 
 function syncChoices(): void {
-  // Multi-option pads (2+ choices) show a tap-to-choose menu; nothing builds until a card is tapped.
+  // Multi-option pads keep the tap menu. A single option waits on the confirm button.
   const actions = match.state.actions.length > 1 ? match.state.actions : [];
-  const sig = actions.map((action) => action.key + ":" + action.cost).join("|");
+  const single = match.state.actions.length === 1 ? match.state.actions[0] : null;
+  const offer = match.state.undoOffer;
+  const sig = actions.map((action) => action.key + ":" + action.cost).join("|")
+    + "#" + (single ? single.mode + ":" + single.key + ":" + single.cost : "")
+    + "#" + (offer ? offer.cost : "");
+  const confirmBtn = document.getElementById("confirmBtn") as HTMLButtonElement | null;
+  const undoBtn = document.getElementById("undoBtn") as HTMLButtonElement | null;
   if (sig !== choiceSig) {
     choiceSig = sig;
     ui.choices.replaceChildren();
@@ -961,6 +1065,22 @@ function syncChoices(): void {
       btn.append(top, detail);
       ui.choices.appendChild(btn);
     });
+    if (confirmBtn) {
+      if (!single) confirmBtn.hidden = true;
+      else {
+        const verb = single.mode === "upgrade" ? text("升级", "Upgrade") : text("建造", "Build");
+        const info = copy.action(single);
+        confirmBtn.hidden = false;
+        confirmBtn.textContent = `${verb} ${info.label} (${single.cost}🪙)`;
+      }
+    }
+    if (undoBtn) {
+      if (!offer) undoBtn.hidden = true;
+      else {
+        undoBtn.hidden = false;
+        undoBtn.textContent = `${text("撤销", "Undo")} (+${offer.cost}🪙)`;
+      }
+    }
   }
   const nodes = ui.choices.querySelectorAll(".choice");
   nodes.forEach((btn, index) => {
@@ -969,6 +1089,7 @@ function syncChoices(): void {
     btn.classList.toggle("poor", !afford);
     btn.setAttribute("aria-disabled", afford ? "false" : "true");
   });
+  if (confirmBtn && single) confirmBtn.classList.toggle("poor", match.state.gold < single.cost);
 }
 
 function syncResult(): void {
@@ -981,29 +1102,60 @@ function syncResult(): void {
   if (sig === resultSig) return;
   resultSig = sig;
   ui.resultTitle.textContent = result.win ? copy.resultWin : copy.resultLose;
-  ui.resultBody.textContent = [
+  const lines = [
     copy.stars(result.stars),
     copy.resultNights(result.nights),
     copy.resultCastle(Math.round(result.castleRatio * 100)),
     result.econLost ? copy.resultEconBad : copy.resultEconOk,
     copy.resultScore(result.score),
-  ].join("\n");
-  ui.next.hidden = !(result.win && match.level.id < 10);
+  ];
+  if (activeChallenge) {
+    const label = activeChallenge.kind === "daily" ? copy.dailyTitle : copy.weeklyTitle;
+    const best = (activeChallenge.kind === "daily" ? save.dailyBest : save.weeklyBest)[activeChallenge.key];
+    lines.unshift(`${label} (${activeChallenge.key})${best ? ` · ${copy.challengeBest(best.wave, best.stars)}` : ""}`);
+  }
+  ui.resultBody.textContent = lines.join("\n");
+  ui.next.hidden = Boolean(activeChallenge) || !(result.win && match.level.id < 10);
 }
 
 function text(zh: string, en: string): string {
   return copy.lang === "zh" ? zh : en;
 }
 
+function renderChallengeCard(challenge: SeededChallenge): string {
+  const level = getLevel(challenge.levelId);
+  const title = challenge.kind === "daily" ? copy.dailyTitle : copy.weeklyTitle;
+  const best = (challenge.kind === "daily" ? save.dailyBest : save.weeklyBest)[challenge.key];
+  const bestText = best ? copy.challengeBest(best.wave, best.stars) : copy.challengeNone;
+  const tags = [
+    copy.weaponName(challenge.weapon),
+    ...challenge.mutators.map((id) => copy.mutatorName(id)),
+  ].join(" · ");
+  return `<div class="challenge-card ${challenge.kind}">
+    <div class="challenge-head">
+      <b>${escapeText(title)}</b>
+      <small>${escapeText(challenge.key)}</small>
+    </div>
+    <div class="challenge-map">${challenge.levelId}. ${escapeText(copy.levelName(level.id, level.name))}</div>
+    <div class="challenge-tags">${escapeText(tags)}</div>
+    <div class="challenge-best">${escapeText(bestText)}</div>
+    <button type="button" class="primary" data-challenge="${challenge.kind}">${escapeText(copy.challengePlay)}</button>
+  </div>`;
+}
+
 function paintMenu(): void {
   const sheet = ui.menu.querySelector(".sheet");
   const scroll = sheet?.scrollTop ?? 0;
+  const daily = buildSeededChallenge("daily");
+  const weekly = buildSeededChallenge("weekly");
   const levels = LEVELS.map((level) => {
     const open = levelUnlocked(level.id, save);
     const stars = save.stars[String(level.id)] || 0;
+    const sub = copy.levelSubtitle(level.id);
     return `<button type="button" class="level${open ? "" : " locked"}${level.id === selected ? " on" : ""}" data-level="${level.id}" ${open ? "" : "disabled"}>
       <span class="idx">${level.id}</span>
       <span class="name">${escapeText(copy.levelName(level.id, level.name))}</span>
+      <span class="sub">${escapeText(sub)}</span>
       <span class="meta">${open ? `${copy.nights(level.nights)} ${copy.stars(stars)}` : copy.locked}</span>
       <span class="blurb">${open ? escapeText(copy.levelBlurb(level.id, level.blurb)) : ""}</span>
     </button>`;
@@ -1026,9 +1178,17 @@ function paintMenu(): void {
         return `<button type="button" data-mut="${id}" class="${on ? "on" : ""}" title="${escapeText(copy.mutatorDetail(id))}">${escapeText(copy.mutatorName(id))}</button>`;
       }).join("")
     : `<p class="locknote">${escapeText(copy.mutatorLock)}</p>`;
-  const endless = selected === 10 && mutOpen
-    ? `<label class="checkline"><input id="endless" type="checkbox" ${save.endless ? "checked" : ""}/> ${escapeText(copy.endless)}</label><p class="hint">${escapeText(copy.endlessHelp)}</p>`
-    : "";
+  const endlessCard = `<div class="endless-card">
+    <div class="endless-info">
+      <b>🌙 ${escapeText(copy.endlessTitle)}</b>
+      <small>${escapeText(mutOpen ? copy.endlessHelp : copy.endlessLock)}</small>
+    </div>
+    <button type="button" class="${mutOpen ? "gold" : ""}" data-act="endless" ${mutOpen ? "" : "disabled"}>${escapeText(copy.endlessPlay)}</button>
+  </div>`;
+  const loadoutSummary = text(
+    `配装：${copy.weaponName(save.weapon)} · 祝福 ${save.perks.length}/${slots} · 变体 ${save.mutators.length}`,
+    `Loadout: ${copy.weaponName(save.weapon)} · Blessings ${save.perks.length}/${slots} · Mutators ${save.mutators.length}`
+  );
   ui.menu.innerHTML = `
     <div class="head">
       <p class="kicker">${escapeText(copy.kicker)}</p>
@@ -1041,15 +1201,23 @@ function paintMenu(): void {
       <p class="progress">${escapeText(copy.progress(save.cleared.length))} · ★ ${totalStars(save)}</p>
     </div>
     <div class="sheet">
+      <div class="challenge-grid">
+        ${renderChallengeCard(daily)}
+        ${renderChallengeCard(weekly)}
+      </div>
+      ${endlessCard}
+      <div class="loadout-bar">
+        <span>${escapeText(loadoutSummary)}</span>
+        <button type="button" data-act="jumpLoadout">${escapeText(copy.loadoutJump)}</button>
+      </div>
       <div class="section">${escapeText(copy.choose)}</div>
       <div class="levels">${levels}</div>
-      <div class="section">${escapeText(copy.weapon)}</div>
+      <div class="section" id="loadoutSection">${escapeText(copy.weapon)}</div>
       <div class="chips">${weapons}</div>
       <div class="section">${escapeText(copy.perks)} · ${escapeText(copy.perkSlots(slots))}</div>
       <div class="chips">${perks}</div>
       <div class="section">${escapeText(copy.mutators)}</div>
       <div class="chips">${mutators}</div>
-      ${endless}
     </div>
     <div class="launch">
       <div class="row">
@@ -1090,7 +1258,10 @@ function mountUi(): {
         <span class="pill" id="night"></span>
         <span class="pill" id="hp"></span>
       </div>
-      <button type="button" class="menu-btn" id="pauseBtn" aria-label="${text("菜单", "Menu")}">☰</button>
+      <div class="top-actions">
+        <button type="button" class="cam-btn" id="camBtn" aria-pressed="false" data-cam-mode="follow">🗺 ${escapeText(copy.camFull)}</button>
+        <button type="button" class="menu-btn" id="pauseBtn" aria-label="${text("菜单", "Menu")}">☰</button>
+      </div>
     </div>
     <div class="boss" id="boss" hidden>
       <div id="bossName"></div>
@@ -1098,7 +1269,11 @@ function mountUi(): {
     </div>
     <div class="down" id="down" hidden></div>
     <div class="stick" id="stick"><div class="knob"></div></div>
-    <div class="choice-bar" id="choices"></div>`;
+    <div class="build-dock" id="buildDock">
+      <button type="button" id="undoBtn" class="undo-btn" hidden></button>
+      <div class="choice-bar" id="choices"></div>
+      <button type="button" id="confirmBtn" class="confirm-btn primary" hidden></button>
+    </div>`;
   const menu = document.createElement("div");
   menu.id = "menu";
   menu.className = "panel";
@@ -1139,11 +1314,18 @@ function mountUi(): {
   const stick = q<HTMLElement>("stick");
   const choices = q<HTMLElement>("choices");
   input.bindStick(stick);
+  q<HTMLButtonElement>("camBtn").addEventListener("click", () => setCameraMode(!camFull));
+  window.addEventListener("keydown", (event) => {
+    if (!event.repeat && event.code === "KeyV" && document.body.dataset.mode === "play" && !helpOpen && !pauseOpen) {
+      setCameraMode(!camFull);
+    }
+  });
   q<HTMLButtonElement>("pauseBtn").addEventListener("click", () => setPause(!pauseOpen));
   q<HTMLButtonElement>("resumeBtn").addEventListener("click", () => setPause(false));
   q<HTMLButtonElement>("pauseRetryBtn").addEventListener("click", () => startPlay(true));
   q<HTMLButtonElement>("pauseMapBtn").addEventListener("click", () => {
     setPause(false);
+    activeChallenge = null;
     playing = false;
     loadLevel(selected);
     paintMenu();
@@ -1159,10 +1341,27 @@ function mountUi(): {
     input.pickChoice(Number(btn.dataset.choice));
   });
   choices.addEventListener("touchstart", (event) => event.stopPropagation(), { passive: true });
+  const confirmBtn = q<HTMLButtonElement>("confirmBtn");
+  const undoBtn = q<HTMLButtonElement>("undoBtn");
+  const pressBuild = (event: Event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    input.pressConfirm();
+  };
+  const pressUndo = (event: Event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    input.pressUndo();
+  };
+  confirmBtn.addEventListener("pointerdown", pressBuild);
+  undoBtn.addEventListener("pointerdown", pressUndo);
+  confirmBtn.addEventListener("touchstart", (event) => event.stopPropagation(), { passive: true });
+  undoBtn.addEventListener("touchstart", (event) => event.stopPropagation(), { passive: true });
   menu.addEventListener("click", onMenuClick);
   menu.addEventListener("change", onMenuChange);
   q<HTMLButtonElement>("retryBtn").addEventListener("click", () => startPlay(true));
   q<HTMLButtonElement>("mapBtn").addEventListener("click", () => {
+    activeChallenge = null;
     playing = false;
     loadLevel(selected);
     paintMenu();
@@ -1174,9 +1373,7 @@ function mountUi(): {
   });
   q<HTMLButtonElement>("helpClose").addEventListener("click", () => setHelp(false));
   const helpBody = q<HTMLElement>("helpBody");
-  helpBody.textContent = copy.lang === "zh"
-    ? ["拖动摇杆（或 WASD / 方向键）控制国王走位。", "国王会自动射箭并按冷却释放箭雨技能；击败敌人掉落金币，靠近自动拾取。", "走到发光且金币足够的地块旁会自动读圈建造或升级。"].join("\n")
-    : ["Drag the joystick (or WASD / Arrow keys) to move the King.", "The King auto-fires arrows and skills; defeated enemies drop gold coins that magnet to you.", "Walk onto any glowing affordable pad to auto-build or upgrade."].join("\n");
+  helpBody.textContent = copy.helpBody;
   return {
     menu,
     result,
@@ -1253,7 +1450,25 @@ function onMenuClick(event: MouseEvent): void {
     paintMenu();
     return;
   }
-  if (target.closest("[data-act=start]")) startPlay(false);
+  const chalBtn = target.closest<HTMLElement>("[data-challenge]");
+  if (chalBtn) {
+    const kind = chalBtn.dataset.challenge === "weekly" ? "weekly" : "daily";
+    startChallenge(kind);
+    return;
+  }
+  if (target.closest("[data-act=endless]")) {
+    startEndless();
+    return;
+  }
+  if (target.closest("[data-act=jumpLoadout]")) {
+    ui.menu.querySelector("#loadoutSection")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    return;
+  }
+  if (target.closest("[data-act=start]")) {
+    activeChallenge = null;
+    if (selected !== 10 && save.endless) save.endless = false;
+    startPlay(false);
+  }
   if (target.closest("[data-act=help]")) setHelp(true);
 }
 
@@ -1329,8 +1544,105 @@ function selfTest(): string[] {
     }
     if (!spawned) issues.push("level 3 spawned no enemies");
     if (probe.state.king.hp <= 0 && probe.state.phase !== "lose") issues.push("king state");
+
+    for (const level of LEVELS) {
+      const spawned = new Match({
+        ...optsFor(level),
+        unlockAll: true,
+        hasCross: true,
+        hasKnight: true,
+        hasFire: true,
+        hasGolem: true,
+        millOpen: true,
+        houseBranch: true,
+        towerBranch: true,
+        wallBranch: true,
+        castleBranch: true,
+      });
+      const gap = spawned.spawnClearance();
+      if (gap < 0.45) {
+        const k = spawned.state.king;
+        issues.push("spawn L" + level.id + " gap " + gap.toFixed(2) + " at " + k.x.toFixed(1) + "," + k.z.toFixed(1));
+      }
+      const gold = spawned.state.gold;
+      const builtCount = spawned.state.buildings.length;
+      for (let i = 0; i < 50; i++) spawned.step(0.1, blank);
+      if (spawned.state.gold < gold) issues.push("L" + level.id + " spent gold while idle");
+      if (spawned.state.buildings.length !== builtCount) issues.push("L" + level.id + " auto built");
+      if (spawned.state.actions.length > 0) issues.push("L" + level.id + " offered a build at spawn");
+    }
+
+    const level1 = getLevel(1);
+    const wallPad = level1.pads.find((pad) => pad.kind === "wall");
+    if (!wallPad) issues.push("level 1 has no wall");
+    else {
+      const buyer = new Match({
+        ...optsFor(level1),
+        mutators: [],
+        unlockAll: false,
+        wallBranch: false,
+        castleBranch: false,
+        millOpen: false,
+      });
+      buyer.grant(10);
+      buyer.teleport(wallPad.x - 1.2, wallPad.z);
+      buyer.step(1 / 60, blank);
+      const offer = buyer.state.actions;
+      if (offer.length !== 1 || offer[0].key !== "wall" || offer[0].cost !== 4) {
+        issues.push("wall confirm missing " + offer.map((action) => action.key).join(","));
+      }
+      const before = buyer.state.gold;
+      buyer.step(1 / 60, { ...blank, confirmBuild: true });
+      const wall = buyer.state.buildings.find((building) => building.kind === "wall");
+      if (buyer.state.gold !== before - 4 || !wall) issues.push("confirm did not buy the wall");
+      else {
+        wall.hp -= 8;
+        const spent = buyer.state.gold;
+        buyer.step(1 / 60, { ...blank, undoBuild: true });
+        if (!buyer.state.buildings.some((building) => building.kind === "wall") || buyer.state.gold !== spent) {
+          issues.push("damaged wall was undone");
+        }
+      }
+      const again = new Match({
+        ...optsFor(level1),
+        mutators: [],
+        unlockAll: false,
+        wallBranch: false,
+        castleBranch: false,
+        millOpen: false,
+      });
+      again.grant(10);
+      again.teleport(wallPad.x - 1.2, wallPad.z);
+      again.step(1 / 60, blank);
+      const pocket = again.state.gold;
+      again.step(1 / 60, { ...blank, confirmBuild: true });
+      again.step(1 / 60, { ...blank, undoBuild: true });
+      const undone = !again.state.buildings.some((building) => building.kind === "wall");
+      if (again.state.gold !== pocket || !undone) issues.push("undo refund failed gold " + again.state.gold + " pocket " + pocket);
+      const timer = new Match({
+        ...optsFor(level1),
+        mutators: [],
+        unlockAll: false,
+        wallBranch: false,
+        castleBranch: false,
+        millOpen: false,
+      });
+      timer.grant(10);
+      timer.teleport(wallPad.x - 1.2, wallPad.z);
+      timer.step(1 / 60, blank);
+      timer.step(1 / 60, { ...blank, confirmBuild: true });
+      for (let i = 0; i < 200; i++) timer.step(1 / 60, blank);
+      if (timer.state.undoOffer) issues.push("undo lasted past 3s");
+      if (!timer.state.buildings.some((building) => building.kind === "wall")) issues.push("wall vanished when undo expired");
+    }
   } catch (error) {
     issues.push("sim " + String(error));
   }
+  const dA = buildSeededChallenge("daily", new Date("2026-12-24T00:00:00Z"));
+  const dB = buildSeededChallenge("daily", new Date("2026-12-24T12:00:00Z"));
+  const wA = buildSeededChallenge("weekly", new Date("2026-12-24T00:00:00Z"));
+  const wB = buildSeededChallenge("weekly", new Date("2026-12-26T00:00:00Z"));
+  if (dA.key !== dB.key || dA.levelId !== dB.levelId || dA.weapon !== dB.weapon) issues.push("daily challenge not deterministic");
+  if (wA.key !== wB.key || wA.levelId !== wB.levelId || wA.weapon !== wB.weapon) issues.push("weekly challenge not deterministic");
   return issues;
 }

@@ -21,6 +21,9 @@ interface DuskApi {
   foes: () => { id: number; kind: string; x: number; z: number; hp: number }[];
   buildingsDetail: () => { padId: string; kind: string; unit: string | null; alive: boolean; hp: number }[];
   selfTest: () => string[];
+  cameraMode: () => "follow" | "full";
+  setCameraMode: (mode: "follow" | "full") => void;
+  startChallenge: (kind: "daily" | "weekly") => void;
   state: () => {
     phase: string;
     gold: number;

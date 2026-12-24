@@ -6,6 +6,8 @@ export function emptyControls(): Controls {
     moveZ: 0,
     space: false,
     buildButton: false,
+    confirmBuild: false,
+    undoBuild: false,
     nightButton: false,
     choiceHold: -1,
     choicePick: -1,
@@ -23,6 +25,8 @@ export class InputController {
   stickY = 0;
   space = false;
   buildButton = false;
+  confirmBuild = false;
+  undoBuild = false;
   nightButton = false;
   choiceHold = -1;
   choicePick = -1;
@@ -51,6 +55,7 @@ export class InputController {
       if (event.code === "KeyZ") this.swapMelee = true;
       if (event.code === "KeyX") this.swapRanged = true;
       if (event.code === "KeyB") this.bank = true;
+      if (event.code === "Space" && document.body.dataset.mode === "play") this.confirmBuild = true;
       if (!this.choiceMode) {
         if (event.code === "Digit1") this.group = 1;
         if (event.code === "Digit2") this.group = 2;
@@ -119,6 +124,20 @@ export class InputController {
     this.choicePick = index;
   }
 
+  pressConfirm(): void {
+    this.confirmBuild = true;
+  }
+
+  pressUndo(): void {
+    this.undoBuild = true;
+  }
+
+  /** Drop build/undo taps that arrived while the sim was not stepping. */
+  dropLatches(): void {
+    this.confirmBuild = false;
+    this.undoBuild = false;
+  }
+
   snapshot(): Controls {
     let sx = this.stickX;
     let sy = this.stickY;
@@ -136,11 +155,17 @@ export class InputController {
       const digit = ["Digit1", "Digit2", "Digit3", "Digit4", "Digit5"].findIndex((code) => this.keys.has(code));
       if (digit >= 0) choice = digit;
     }
+    const confirmBuild = this.confirmBuild;
+    const undoBuild = this.undoBuild;
+    this.confirmBuild = false;
+    this.undoBuild = false;
     return {
       moveX: sx,
       moveZ: sy,
       space: this.keys.has("Space") || this.keys.has("Enter"),
       buildButton: this.buildButton,
+      confirmBuild,
+      undoBuild,
       nightButton: this.nightButton,
       choiceHold: choice,
       choicePick: this.choicePick,

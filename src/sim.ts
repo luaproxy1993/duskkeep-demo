@@ -1,4 +1,4 @@
-import { clamp, distPointSeg, mulberry32, wallEnds } from "./geom";
+import { clamp, distPointSeg, distPolyline, mulberry32, wallEnds } from "./geom";
 import { createTerrain, type TerrainField } from "./terrain";
 import type {
   Branch,
@@ -89,6 +89,10 @@ export interface Bld {
   cd: number;
   gate: boolean;
   hero: boolean;
+  /** One-shot oil cauldron on a tower. */
+  oil: boolean;
+  /** One-shot trebuchet on a wall. */
+  treb: boolean;
 }
 
 export interface Coin {
@@ -192,6 +196,10 @@ export interface MatchState {
   meleeAlt: boolean;
   rangedAlt: boolean;
   weapon: WeaponId;
+  /** 0–3. Each rank raises the king's damage and range. Bought at the keep. */
+  kingRank: number;
+  /** Full-price undo still on the table. Null once it expires or the building is hit. */
+  undoOffer: { cost: number; left: number } | null;
 }
 
 export interface MatchOpts {
@@ -220,6 +228,30 @@ interface SpawnQ {
   every: number;
   t: number;
   boss?: WaveGroup["boss"];
+}
+
+interface BldSnap {
+  tier: number;
+  branch: Branch | null;
+  unit: UnitId | null;
+  count: number;
+  hp: number;
+  max: number;
+  alive: boolean;
+  oil: boolean;
+  treb: boolean;
+  pop: number;
+}
+
+interface UndoRec {
+  padId: string;
+  cost: number;
+  key: string;
+  left: number;
+  hpAfter: number;
+  before: BldSnap | null;
+  king: { rank: number; dmg: number; range: number; hp: number };
+  troopIds: number[];
 }
 
 const WEAPON = {
@@ -320,6 +352,7 @@ export class Match {
   private focusId: string | null = null;
   /** Buildings already damaged by the current boss charge. */
   private grazed = new Set<string>();
+  private undoRec: UndoRec | null = null;
 
   constructor(opts: MatchOpts) {
     this.opts = opts;
@@ -352,8 +385,9 @@ export class Match {
     king.range = w.range;
     king.reload = w.reload;
     king.r = 0.45;
-    king.x = cx + 2.55;
-    king.z = cz + 1.45;
+    const spot = this.findSpawn(cx, cz);
+    king.x = spot.x;
+    king.z = spot.z;
     king.fx = 1;
     king.fz = 0;
     let gold = opts.level.startGold;
@@ -395,6 +429,8 @@ export class Match {
       meleeAlt: false,
       rangedAlt: false,
       weapon: opts.weapon,
+      kingRank: 0,
+      undoOffer: null,
     };
     const castle = this.makeBuilding(pads.find((pad) => pad.kind === "castle") ?? {
       id: "c",
@@ -497,6 +533,8 @@ export class Match {
     s.skillCd = Math.max(0, s.skillCd - dt);
     s.invuln = Math.max(0, s.invuln - dt);
     this.goldNag = Math.max(0, this.goldNag - dt);
+    this.tickUndo(dt);
+    if (controls.undoBuild) this.tryUndo();
     if (s.phase === "win" || s.phase === "lose") {
       this.decay(dt);
       this.fadeLight(dt);
@@ -551,9 +589,15 @@ export class Match {
     if (pad.kind === "mill") return this.tierActions(built, 3, 5, "mill", "mill-a", "mill-b", this.opts.houseBranch);
     if (pad.kind === "wall") {
       const cost = pad.cost || 4;
-      return this.tierActions(built, cost, 4, "wall", "wall-a", "wall-b", this.opts.wallBranch);
+      const list = this.tierActions(built, cost, 4, "wall", "wall-a", "wall-b", this.opts.wallBranch);
+      if (built && !built.treb) list.push(act({ cost: 14, key: "treb", branch: built.branch, unit: null, count: 0, mode: "upgrade" }));
+      return list;
     }
-    if (pad.kind === "tower") return this.tierActions(built, pad.cost || 3, 5, "tower", "tower-a", "tower-b", this.opts.towerBranch);
+    if (pad.kind === "tower") {
+      const list = this.tierActions(built, pad.cost || 3, 5, "tower", "tower-a", "tower-b", this.opts.towerBranch);
+      if (built && !built.oil) list.push(act({ cost: 9, key: "oil", branch: built.branch, unit: null, count: 0, mode: "upgrade" }));
+      return list;
+    }
     if (pad.kind === "barracks") return this.barracksActions(pad.hero ?? false, pad.cost || (pad.hero ? 5 : 4), built);
     return [];
   }
@@ -599,14 +643,17 @@ export class Match {
 
   private castleActions(built: Bld | undefined): BuildAction[] {
     if (!built) return [];
+    const list: BuildAction[] = [];
     if (built.tier === 1 && this.opts.castleBranch) {
-      return [
-        act({ cost: 6, key: "castle-a", branch: "a", unit: null, count: 0, mode: "upgrade" }),
-        act({ cost: 6, key: "castle-b", branch: "b", unit: null, count: 0, mode: "upgrade" }),
-      ];
+      list.push(act({ cost: 6, key: "castle-a", branch: "a", unit: null, count: 0, mode: "upgrade" }));
+      list.push(act({ cost: 6, key: "castle-b", branch: "b", unit: null, count: 0, mode: "upgrade" }));
     }
-    if (built.tier === 2) return [act({ cost: 12, key: "castle-3", branch: built.branch, unit: null, count: 0, mode: "upgrade" })];
-    return [];
+    if (built.tier === 2) list.push(act({ cost: 12, key: "castle-3", branch: built.branch, unit: null, count: 0, mode: "upgrade" }));
+    if (this.state.kingRank < 3) {
+      const cost = [8, 12, 18][this.state.kingRank];
+      list.push(act({ cost, key: "king-arm", branch: null, unit: null, count: 0, mode: "upgrade" }));
+    }
+    return list;
   }
 
   private barracksActions(hero: boolean, cost: number, built: Bld | undefined): BuildAction[] {
@@ -681,8 +728,9 @@ export class Match {
         const castle = this.castle();
         king.alive = true;
         king.hp = king.max * 0.7;
-        king.x = (castle?.x ?? 0) + 2.1;
-        king.z = (castle?.z ?? 0) + 1.2;
+        const back = this.findSpawn(castle?.x ?? 0, castle?.z ?? 0);
+        king.x = back.x;
+        king.z = back.z;
         this.state.invuln = 1.6;
         king.fx = 1;
         king.fz = 0;
@@ -800,7 +848,7 @@ export class Match {
     this.state.events.push({ t: "skill", x: king.x, z: king.z });
   }
 
-  private updateBuild(dt: number, controls: Controls): void {
+  private updateBuild(_dt: number, controls: Controls): void {
     const s = this.state;
     if (s.phase === "win" || s.phase === "lose" || !s.king.alive) {
       s.hold = null;
@@ -816,48 +864,62 @@ export class Match {
     }
     s.focusPad = focus?.id ?? null;
     s.actions = focus ? this.actionsFor(focus.id) : [];
-    // Multi-option pads never build on their own: the player must tap a card (or press 1-5).
-    if (focus && s.actions.length > 1) {
+    s.hold = null;
+    if (!focus || s.actions.length === 0) return;
+    // Several cards: nothing is built until the player taps one.
+    if (s.actions.length > 1) {
       const pick = controls.choicePick;
-      s.arm = -1;
       if (pick >= 0 && pick < s.actions.length) {
         const chosen = s.actions[pick];
         if (s.gold >= chosen.cost) {
           s.arm = pick;
           this.apply(focus.id, chosen);
-        } else if (this.goldNag <= 0) {
-          this.say("no-gold");
-          s.shake = 0.2;
-          this.goldNag = 1.1;
-        }
+        } else this.nagGold();
       }
-      s.hold = null;
       return;
     }
-    if (focus && s.actions.length === 1) {
-      const idx = clamp(s.arm, 0, s.actions.length - 1);
-      const action = s.actions[idx];
-      if (s.gold >= action.cost) {
-        const samePad = s.hold && s.hold.mode === "build" && Math.abs(s.hold.x - focus.x) < 0.05 && Math.abs(s.hold.z - focus.z) < 0.05;
-        const prev = samePad && s.hold ? s.hold.p : 0;
-        const p = Math.min(1, prev + dt / 0.55);
-        s.hold = { mode: "build", p, x: focus.x, z: focus.z };
-        if (p >= 1) {
-          this.apply(focus.id, action);
-          s.hold = null;
-        }
-        return;
-      }
-    }
-    s.hold = null;
+    // One option: wait for the button or Space. Standing nearby does not spend gold.
+    if (!controls.confirmBuild) return;
+    const action = s.actions[0];
+    if (s.gold >= action.cost) this.apply(focus.id, action);
+    else this.nagGold();
+  }
+
+  private nagGold(): void {
+    if (this.goldNag > 0) return;
+    this.say("no-gold");
+    this.state.shake = 0.2;
+    this.goldNag = 1.1;
   }
 
   private apply(padId: string, action: BuildAction): void {
     const pad = this.levelPads().find((item) => item.id === padId);
     if (!pad) return;
     if (this.state.gold < action.cost) return;
+    const existing = this.building(padId);
+    const snap = this.captureUndo(padId, action.cost, existing);
+    snap.key = action.key;
     this.state.gold -= action.cost;
-    let built = this.building(padId);
+    if (action.key === "king-arm") {
+      this.state.kingRank = Math.min(3, this.state.kingRank + 1);
+      this.applyKingArm();
+      this.finishUndo(snap, this.castle());
+      this.state.events.push({ t: "build", x: pad.x, z: pad.z });
+      return;
+    }
+    if (action.key === "oil" && existing) {
+      existing.oil = true;
+      this.finishUndo(snap, existing);
+      this.state.events.push({ t: "build", x: pad.x, z: pad.z });
+      return;
+    }
+    if (action.key === "treb" && existing) {
+      existing.treb = true;
+      this.finishUndo(snap, existing);
+      this.state.events.push({ t: "build", x: pad.x, z: pad.z });
+      return;
+    }
+    let built = existing;
     if (!built) {
       built = this.makeBuilding(pad, 1, action.branch, action.unit, action.count);
       this.state.buildings.push(built);
@@ -874,6 +936,7 @@ export class Match {
     if (built.kind === "castle" && built.branch === "b") this.commandPost = true;
     if (built.kind === "barracks") this.refill(built);
     built.pop = 0;
+    this.finishUndo(snap, built);
     this.state.events.push({ t: "build", x: pad.x, z: pad.z });
   }
 
@@ -1191,7 +1254,10 @@ export class Match {
     }
     if (wall && this.touchWall(actor, wall)) {
       this.strikeBuilding(actor, wall);
-      if (wall.branch === "b" && wall.alive && actor.range < 2.2) this.hurtActor(actor, 7);
+      if (wall.alive && actor.range < 2.2) {
+        if (wall.branch === "b") this.hurtActor(actor, 7);
+        else if (this.nearBridge(wall.x, wall.z, 3.2)) this.hurtActor(actor, 4);
+      }
       return;
     }
     const castle = this.castle();
@@ -1289,9 +1355,25 @@ export class Match {
           x: building.x, z: building.z, y: 2.1,
           tx: target.x, tz: target.z, ty: target.flying ? 1.5 : 0.7,
           dmg: stats.dmg, targetId: target.id, side: "ally",
-          kind: "bolt", aoe: 0, burn: 0, bounce: 0, pierce: 0, speed: 20,
+          kind: "bolt",
+          aoe: building.oil ? 0.85 : 0,
+          burn: building.oil ? (this.has("ember") ? 4.2 : 2.6) : 0,
+          bounce: 0, pierce: 0, speed: 20,
         });
         building.cd = stats.reload;
+        this.state.events.push({ t: "shoot", x: building.x, z: building.z });
+      }
+      if (building.kind === "wall" && building.treb) {
+        if (building.cd > 0) continue;
+        const target = this.nearestFoe(building.x, building.z, 11);
+        if (!target) continue;
+        this.fire({
+          x: building.x, z: building.z, y: 2.2,
+          tx: target.x, tz: target.z, ty: 0.6,
+          dmg: 26, targetId: target.id, side: "ally",
+          kind: "ball", aoe: 1.35, burn: 0, bounce: 0, pierce: 0, speed: 11,
+        });
+        building.cd = 2.4;
         this.state.events.push({ t: "shoot", x: building.x, z: building.z });
       }
       if (building.kind === "castle" && building.tier >= 2) {
@@ -1500,10 +1582,11 @@ export class Match {
     actor.id = this.nextId++;
     actor.side = "enemy";
     actor.kind = type;
-    const hp = boss ? boss.hp : base.hp * this.hpScale;
+    let hp = boss ? boss.hp : base.hp * this.hpScale;
+    if (!boss && this.level.id <= 3) hp *= 1.16;
     actor.hp = hp;
     actor.max = hp;
-    actor.dmg = base.dmg * (boss ? 1 : this.dmgScale);
+    actor.dmg = base.dmg * (boss ? 1 : this.dmgScale) * (!boss && this.level.id <= 3 ? 1.08 : 1);
     actor.range = base.range;
     actor.reload = base.reload;
     actor.speed = base.speed;
@@ -1628,6 +1711,8 @@ export class Match {
       cd: 0.2,
       gate: Boolean(pad.gate),
       hero: Boolean(pad.hero),
+      oil: false,
+      treb: false,
     };
     building.max = this.maxHp(building);
     building.hp = building.max;
@@ -1650,6 +1735,7 @@ export class Match {
     if (building.kind === "wall" && this.has("bastion")) hp *= 1.3;
     if (building.kind === "castle" && building.branch === "a") hp *= 1.6;
     if (building.kind === "castle" && building.tier >= 3) hp *= 1.28;
+    if (building.kind === "wall" && this.nearBridge(building.x, building.z, 3.2)) hp *= 1.4;
     return hp;
   }
 
@@ -1680,6 +1766,10 @@ export class Match {
       mode = "sniper";
     }
     if (this.hill(building.x, building.z)) range *= 1.18;
+    if (this.nearBridge(building.x, building.z, 6.4)) {
+      range *= 1.2;
+      dmg *= 1.12;
+    }
     return { dmg, range, reload, mode };
   }
 
@@ -1773,6 +1863,181 @@ export class Match {
       previews.push({ path: pathId, x: a.x + (dx / len) * 1.1, z: a.z + (dz / len) * 1.1, stacks });
     }
     this.state.previews = previews;
+  }
+
+  /** How far the king stands outside every live pad trigger. Negative means inside one. */
+  spawnClearance(): number {
+    return this.padClearance(this.state.king.x, this.state.king.z);
+  }
+
+  private tickUndo(dt: number): void {
+    const rec = this.undoRec;
+    if (!rec) return;
+    rec.left -= dt;
+    const live = this.state.buildings.find((building) => building.padId === rec.padId);
+    const hit = !live || !live.alive || live.hp < rec.hpAfter - 0.4;
+    const kingHit = rec.key === "king-arm" && this.state.king.hp < rec.king.hp - 0.4;
+    if (rec.left <= 0 || hit || kingHit) {
+      this.undoRec = null;
+      this.state.undoOffer = null;
+      return;
+    }
+    this.state.undoOffer = { cost: rec.cost, left: rec.left };
+  }
+
+  private tryUndo(): void {
+    const rec = this.undoRec;
+    if (!rec) return;
+    if (!rec.before) {
+      this.state.buildings = this.state.buildings.filter((building) => building.padId !== rec.padId);
+      for (const actor of this.state.actors) {
+        if (actor.padId === rec.padId) actor.alive = false;
+      }
+    } else {
+      const live = this.state.buildings.find((building) => building.padId === rec.padId);
+      if (live && rec.key !== "king-arm") {
+        live.tier = rec.before.tier;
+        live.branch = rec.before.branch;
+        live.unit = rec.before.unit;
+        live.count = rec.before.count;
+        live.hp = rec.before.hp;
+        live.max = rec.before.max;
+        live.alive = rec.before.alive;
+        live.oil = rec.before.oil;
+        live.treb = rec.before.treb;
+        live.pop = rec.before.pop;
+        for (const actor of this.state.actors) {
+          if (actor.padId !== rec.padId) continue;
+          actor.alive = rec.troopIds.includes(actor.id);
+        }
+        if (live.kind === "barracks") this.refill(live);
+      }
+    }
+    if (rec.key === "king-arm") {
+      this.state.kingRank = rec.king.rank;
+      this.state.king.dmg = rec.king.dmg;
+      this.state.king.range = rec.king.range;
+    }
+    if (rec.key === "castle-b") this.commandPost = false;
+    this.state.gold += rec.cost;
+    this.float(this.state.king.x, this.state.king.z, "+" + rec.cost);
+    this.state.events.push({ t: "ui", x: this.state.king.x, z: this.state.king.z });
+    this.undoRec = null;
+    this.state.undoOffer = null;
+  }
+
+  private captureUndo(padId: string, cost: number, existing: Bld | undefined): UndoRec {
+    const king = this.state.king;
+    return {
+      padId,
+      cost,
+      key: "",
+      left: 3,
+      hpAfter: existing?.hp ?? 0,
+      before: existing
+        ? {
+            tier: existing.tier,
+            branch: existing.branch,
+            unit: existing.unit,
+            count: existing.count,
+            hp: existing.hp,
+            max: existing.max,
+            alive: existing.alive,
+            oil: existing.oil,
+            treb: existing.treb,
+            pop: existing.pop,
+          }
+        : null,
+      king: { rank: this.state.kingRank, dmg: king.dmg, range: king.range, hp: king.hp },
+      troopIds: this.state.actors.filter((actor) => actor.alive && actor.padId === padId).map((actor) => actor.id),
+    };
+  }
+
+  private finishUndo(snap: UndoRec, building: Bld | undefined): void {
+    snap.left = 3;
+    snap.hpAfter = building?.hp ?? snap.hpAfter;
+    this.undoRec = snap;
+    this.state.undoOffer = { cost: snap.cost, left: snap.left };
+  }
+
+  private applyKingArm(): void {
+    const base = WEAPON[this.state.weapon];
+    const rank = this.state.kingRank;
+    this.state.king.dmg = base.dmg * (1 + 0.28 * rank);
+    this.state.king.range = base.range * (1 + 0.1 * rank);
+  }
+
+  private findSpawn(cx: number, cz: number): Vec {
+    const maxX = this.level.spanX * 0.46 - 0.4;
+    const maxZ = this.level.spanZ * 0.46 - 0.4;
+    let best: Vec | null = null;
+    let bestScore = 1e9;
+    const consider = (x: number, z: number, need: number) => {
+      if (Math.abs(x) > maxX || Math.abs(z) > maxZ) return;
+      if (this.padClearance(x, z) < need) return;
+      const score = Math.hypot(x - cx, z - cz) + this.pathPenalty(x, z);
+      if (score < bestScore) {
+        bestScore = score;
+        best = { x, z };
+      }
+    };
+    for (const need of [0.7, 0.45]) {
+      best = null;
+      bestScore = 1e9;
+      for (let ring = 0; ring < 28; ring++) {
+        const rad = 1.2 + ring * 0.38;
+        const steps = 20 + ring;
+        for (let i = 0; i < steps; i++) {
+          const ang = (i / steps) * Math.PI * 2;
+          consider(cx + Math.cos(ang) * rad, cz + Math.sin(ang) * rad, need);
+        }
+      }
+      if (best) return best;
+    }
+    best = null;
+    bestScore = 1e9;
+    for (let x = -maxX; x <= maxX; x += 0.55) {
+      for (let z = -maxZ; z <= maxZ; z += 0.55) consider(x, z, 0.35);
+    }
+    if (best) return best;
+    return { x: clamp(cx, -maxX, maxX), z: clamp(cz, -maxZ, maxZ) };
+  }
+
+  private padClearance(x: number, z: number): number {
+    let gap = 1e9;
+    for (const pad of this.levelPads()) {
+      let dist = Math.hypot(x - pad.x, z - pad.z);
+      let limit = pad.kind === "castle" ? 3.35 : 2.15;
+      if (pad.kind === "wall") {
+        const [a, b] = wallEnds(pad.x, pad.z, pad.rot, pad.len);
+        dist = distPointSeg(x, z, a.x, a.z, b.x, b.z).d;
+        limit = 1.85;
+      }
+      gap = Math.min(gap, dist - limit);
+    }
+    return gap;
+  }
+
+  private pathPenalty(x: number, z: number): number {
+    let near = 1e9;
+    for (const path of this.level.paths) near = Math.min(near, distPolyline(x, z, path.points));
+    if (near >= 2.4) return 0;
+    return (2.4 - near) * 6;
+  }
+
+  private nearBridge(x: number, z: number, radius: number): boolean {
+    for (const bridge of this.level.bridges ?? []) {
+      if (distPointSeg(x, z, bridge.x1, bridge.z1, bridge.x2, bridge.z2).d <= radius) return true;
+    }
+    return false;
+  }
+
+  /** Ground enemies on a bridge deck move slower. The bridgehead bonus uses nearBridge. */
+  private bridgeHold(x: number, z: number): boolean {
+    for (const bridge of this.level.bridges ?? []) {
+      if (distPointSeg(x, z, bridge.x1, bridge.z1, bridge.x2, bridge.z2).d <= bridge.w * 0.5 + 0.15) return true;
+    }
+    return false;
   }
 
   private findPad(): { id: string; x: number; z: number } | null {
@@ -2051,6 +2316,7 @@ export class Match {
     if (this.level.mud && !actor.flying) speed *= 0.84;
     if (!actor.flying && this.terrain.water(actor.x, actor.z)) speed *= 0.78;
     if (actor.side === "enemy" && this.mut.has("haste")) speed *= 1.28;
+    if (actor.side === "enemy" && !actor.flying && this.bridgeHold(actor.x, actor.z)) speed *= 0.62;
     if (actor.kind === "boss" && actor.bossPhase === 2) speed *= 1.45;
     if (actor.kind === "boss" && actor.bossPhase === 3) speed *= 1.2;
     return speed;

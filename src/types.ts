@@ -113,6 +113,10 @@ export interface Controls {
   moveZ: number;
   space: boolean;
   buildButton: boolean;
+  /** One-shot: tap the build button or press Space. */
+  confirmBuild: boolean;
+  /** One-shot: tap the 3-second undo button. */
+  undoBuild: boolean;
   nightButton: boolean;
   choiceHold: number;
   /** Latched index of a tapped/pressed choice; consumed once by the sim. */
@@ -136,4 +140,7 @@ export interface MetaSave {
   mutators: MutatorId[];
   commandPost: boolean;
   endless: boolean;
+  /** Best wave and stars for a dated daily or weekly seed. Key is YYYY-MM-DD or the Monday of that week. */
+  dailyBest: Record<string, { wave: number; stars: number }>;
+  weeklyBest: Record<string, { wave: number; stars: number }>;
 }
