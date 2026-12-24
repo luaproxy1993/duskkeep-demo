@@ -12,9 +12,11 @@ import type {
   Phase,
   UnitId,
   Vec,
+  Talents,
   WaveGroup,
   WeaponId,
 } from "./types";
+import { freshTalents } from "./save";
 
 export interface SimEvent {
   t: string;
@@ -52,6 +54,8 @@ export interface Actor {
   padId: string;
   burn: number;
   marked: number;
+  slow: number;
+  slowAmt: number;
   knock: number;
   kx: number;
   kz: number;
@@ -93,6 +97,7 @@ export interface Bld {
   oil: boolean;
   /** One-shot trebuchet on a wall. */
   treb: boolean;
+  flash: number;
 }
 
 export interface Coin {
@@ -124,6 +129,8 @@ export interface Shot {
   burn: number;
   bounce: number;
   pierce: number;
+  slow?: number;
+  slowAmt?: number;
   gone: boolean;
 }
 
@@ -134,6 +141,7 @@ export interface FloatText {
   y: number;
   text: string;
   life: number;
+  color?: string;
 }
 
 export interface Preview {
@@ -158,6 +166,7 @@ export interface MatchResult {
   econLost: boolean;
   castleRatio: number;
   commandPost: boolean;
+  bossKills: number;
 }
 
 export interface MatchState {
@@ -200,6 +209,7 @@ export interface MatchState {
   kingRank: number;
   /** Full-price undo still on the table. Null once it expires or the building is hit. */
   undoOffer: { cost: number; left: number } | null;
+  bossKills: number;
 }
 
 export interface MatchOpts {
@@ -219,6 +229,7 @@ export interface MatchOpts {
   castleBranch: boolean;
   endless: boolean;
   tutorial: boolean;
+  talents?: Talents;
 }
 
 interface SpawnQ {
@@ -273,6 +284,8 @@ const FOE: Record<EnemyId, { hp: number; dmg: number; range: number; reload: num
   thrower: { hp: 16, dmg: 6, range: 6.3, reload: 1.4, speed: 1.58, r: 0.3, aggro: 6.3 },
   bat: { hp: 14, dmg: 6, range: 1.2, reload: 0.72, speed: 3.3, r: 0.28, aggro: 2.4, flying: true },
   siege: { hp: 100, dmg: 18, range: 6.5, reload: 1.8, speed: 1.1, r: 0.58, aggro: 6.5, siege: true, elite: true },
+  ram: { hp: 165, dmg: 32, range: 1.45, reload: 1.55, speed: 1.05, r: 0.62, aggro: 2.0, siege: true, elite: true },
+  caster: { hp: 42, dmg: 10, range: 8.2, reload: 1.45, speed: 1.25, r: 0.34, aggro: 8.2 },
   troll: { hp: 175, dmg: 14, range: 1.7, reload: 1.12, speed: 1.3, r: 0.55, aggro: 2.3, elite: true },
   slime: { hp: 40, dmg: 7, range: 1.3, reload: 0.95, speed: 1.4, r: 0.42, aggro: 2.2 },
   slimelet: { hp: 13, dmg: 4, range: 1.05, reload: 0.68, speed: 1.85, r: 0.26, aggro: 2 },
@@ -311,6 +324,8 @@ function blank(): Actor {
     padId: "",
     burn: 0,
     marked: 0,
+    slow: 0,
+    slowAmt: 0,
     knock: 0,
     kx: 0,
     kz: 0,
@@ -353,11 +368,13 @@ export class Match {
   /** Buildings already damaged by the current boss charge. */
   private grazed = new Set<string>();
   private undoRec: UndoRec | null = null;
+  private readonly talents: Talents;
 
   constructor(opts: MatchOpts) {
     this.opts = opts;
     this.level = opts.level;
     this.terrain = createTerrain(opts.level);
+    this.talents = opts.talents ? { ...freshTalents(), ...opts.talents } : freshTalents();
     this.perks = new Set(opts.perks);
     this.mut = new Set(opts.mutators);
     this.rng = mulberry32(opts.level.seed * 997 + 13);
@@ -381,7 +398,7 @@ export class Match {
     king.hp = kingHp;
     king.max = kingHp;
     king.speed = w.speed;
-    king.dmg = w.dmg;
+    king.dmg = w.dmg * (1 + this.talents.king * 0.1);
     king.range = w.range;
     king.reload = w.reload;
     king.r = 0.45;
@@ -392,6 +409,7 @@ export class Match {
     king.fz = 0;
     let gold = opts.level.startGold;
     if (this.mut.has("halfGold")) gold = Math.max(4, Math.round(gold * 0.5));
+    gold += this.talents.treasury * 3;
     const nightTotal = opts.endless ? 0 : opts.level.nights + (this.mut.has("longNights") ? 2 : 0);
     this.state = {
       phase: "night",
@@ -417,7 +435,7 @@ export class Match {
       result: null,
       events: [],
       skillCd: 0,
-      skillMax: w.cd,
+      skillMax: w.cd * Math.max(0.55, 1 - this.talents.king * 0.07),
       kingDown: 0,
       invuln: 0,
       shake: 0,
@@ -431,6 +449,7 @@ export class Match {
       weapon: opts.weapon,
       kingRank: 0,
       undoOffer: null,
+      bossKills: 0,
     };
     const castle = this.makeBuilding(pads.find((pad) => pad.kind === "castle") ?? {
       id: "c",
@@ -469,6 +488,11 @@ export class Match {
   forceNight(): void {
     if (this.state.phase === "dawn") this.finishDawn();
     else if (this.state.phase === "day") this.beginWave(this.state.night, false);
+  }
+
+  jumpToNight(n: number): void {
+    this.state.night = Math.max(1, n);
+    this.beginWave(this.state.night, true);
   }
 
   buildAll(): void {
@@ -594,8 +618,22 @@ export class Match {
       return list;
     }
     if (pad.kind === "tower") {
-      const list = this.tierActions(built, pad.cost || 3, 5, "tower", "tower-a", "tower-b", this.opts.towerBranch);
-      if (built && !built.oil) list.push(act({ cost: 9, key: "oil", branch: built.branch, unit: null, count: 0, mode: "upgrade" }));
+      const baseCost = pad.cost || 3;
+      if (!built) {
+        return [
+          act({ cost: baseCost, key: "tower", branch: null, unit: null, count: 0, mode: "build" }),
+          act({ cost: baseCost + 1, key: "tower-frost", branch: "c", unit: null, count: 0, mode: "build" }),
+        ];
+      }
+      const list: BuildAction[] = [];
+      if (built.branch === "c") {
+        if (built.tier < 2) {
+          list.push(act({ cost: 5, key: "tower-frost-2", branch: "c", unit: null, count: 0, mode: "upgrade" }));
+        }
+      } else {
+        list.push(...this.tierActions(built, baseCost, 5, "tower", "tower-a", "tower-b", this.opts.towerBranch));
+      }
+      if (!built.oil) list.push(act({ cost: 9, key: "oil", branch: built.branch, unit: null, count: 0, mode: "upgrade" }));
       return list;
     }
     if (pad.kind === "barracks") return this.barracksActions(pad.hero ?? false, pad.cost || (pad.hero ? 5 : 4), built);
@@ -980,7 +1018,7 @@ export class Match {
         if (this.mut.has("halfGold")) pay = Math.round(pay * 0.5);
         if (pay > 0) {
           this.dropCoin(building.x, building.z, pay);
-          this.float(building.x, building.z, "+" + pay);
+          this.float(building.x, building.z, "+" + pay + "🪙", "#ffd86b");
         }
       } else {
         building.hp = building.max;
@@ -1039,6 +1077,7 @@ export class Match {
       econLost: this.state.econLost,
       castleRatio: this.state.castleMin,
       commandPost: this.commandPost,
+      bossKills: this.state.bossKills,
     };
   }
 
@@ -1068,6 +1107,10 @@ export class Match {
       actor.swing = Math.max(0, actor.swing - dt);
       actor.cd = Math.max(0, actor.cd - dt);
       actor.marked = Math.max(0, actor.marked - dt);
+      if (actor.slow > 0) {
+        actor.slow = Math.max(0, actor.slow - dt);
+        if (actor.slow <= 0) actor.slowAmt = 0;
+      }
       actor.poise = Math.max(0, actor.poise - dt);
       if (actor.burn > 0) {
         actor.burn -= dt;
@@ -1264,6 +1307,13 @@ export class Match {
     const prey = this.nearestPrey(actor);
     const goal = actor.pi >= path.points.length ? { x: castle?.x ?? 0, z: castle?.z ?? 0 } : path.points[actor.pi];
     const leash = Math.hypot(actor.x - goal.x, actor.z - goal.z);
+    if (actor.kind === "caster") {
+      const tower = this.nearestTowerOrBuilding(actor.x, actor.z, actor.range);
+      if (tower && (!prey || Math.hypot(tower.x - actor.x, tower.z - actor.z) <= Math.hypot(prey.x - actor.x, prey.z - actor.z) + 1.2)) {
+        this.strikeBuilding(actor, tower);
+        return;
+      }
+    }
     if (prey && leash < 6.2) {
       const dist = Math.hypot(prey.x - actor.x, prey.z - actor.z);
       if (dist <= actor.range + prey.r * 0.2) this.strikeActor(actor, prey);
@@ -1307,13 +1357,24 @@ export class Match {
     if (actor.special > 0) return;
     if (actor.bossPhase <= 1) {
       for (let i = 0; i < 3; i++) this.spawnEnemy("barrel", actor.pathId, actor.pi, actor.x + (i - 1) * 0.45, actor.z, null);
+      this.say("boss-summon", { name: actor.bossName });
+      this.state.shake = Math.max(this.state.shake, 0.16);
+      this.state.events.push({ t: "boss", x: actor.x, z: actor.z });
       actor.special = 7.2;
     } else if (actor.bossPhase === 2) {
+      for (const ally of this.troops()) {
+        if (Math.hypot(ally.x - actor.x, ally.z - actor.z) < 3.4) this.hurtActor(ally, actor.dmg * 0.65);
+      }
+      if (this.state.king.alive && Math.hypot(this.state.king.x - actor.x, this.state.king.z - actor.z) < 3.4) {
+        this.hurtActor(this.state.king, actor.dmg * 0.45);
+      }
       actor.knock = 0.42;
       actor.kx = actor.fx * 8;
       actor.kz = actor.fz * 8;
       this.grazed.clear();
       actor.special = 5.2;
+      this.say("boss-shock", { name: actor.bossName });
+      this.state.shake = Math.max(this.state.shake, 0.34);
       this.state.events.push({ t: "slam", x: actor.x, z: actor.z });
     } else {
       for (const ally of this.troops()) {
@@ -1351,17 +1412,21 @@ export class Match {
         if (building.cd > 0) continue;
         const target = this.towerTarget(building.x, building.z, stats.range, stats.mode);
         if (!target) continue;
+        const isFrost = building.branch === "c";
         this.fire({
           x: building.x, z: building.z, y: 2.1,
           tx: target.x, tz: target.z, ty: target.flying ? 1.5 : 0.7,
           dmg: stats.dmg, targetId: target.id, side: "ally",
-          kind: "bolt",
-          aoe: building.oil ? 0.85 : 0,
+          kind: isFrost ? "frost" : "bolt",
+          aoe: isFrost ? stats.aoe : building.oil ? 0.85 : 0,
           burn: building.oil ? (this.has("ember") ? 4.2 : 2.6) : 0,
-          bounce: 0, pierce: 0, speed: 20,
+          bounce: 0, pierce: 0,
+          slow: isFrost ? stats.slow : 0,
+          slowAmt: isFrost ? stats.slowAmt : 0,
+          speed: isFrost ? 17 : 20,
         });
         building.cd = stats.reload;
-        this.state.events.push({ t: "shoot", x: building.x, z: building.z });
+        this.state.events.push({ t: isFrost ? "frost" : "shoot", x: building.x, z: building.z });
       }
       if (building.kind === "wall" && building.treb) {
         if (building.cd > 0) continue;
@@ -1432,12 +1497,20 @@ export class Match {
           if (Math.hypot(foe.x - shot.x, foe.z - shot.z) <= shot.aoe) {
             this.hurtActor(foe, shot.dmg);
             if (shot.burn > 0) foe.burn = Math.max(foe.burn, shot.burn);
+            if (shot.slow && shot.slow > 0) {
+              foe.slow = Math.max(foe.slow, shot.slow);
+              foe.slowAmt = Math.max(foe.slowAmt, shot.slowAmt || 0.4);
+            }
           }
         }
-        this.state.events.push({ t: "boom", x: shot.x, z: shot.z });
+        this.state.events.push({ t: shot.kind === "frost" ? "frost" : "boom", x: shot.x, z: shot.z });
       } else if (hit && hit.alive) {
         this.hurtActor(hit, shot.dmg);
         if (shot.burn > 0) hit.burn = Math.max(hit.burn, shot.burn);
+        if (shot.slow && shot.slow > 0) {
+          hit.slow = Math.max(hit.slow, shot.slow);
+          hit.slowAmt = Math.max(hit.slowAmt, shot.slowAmt || 0.4);
+        }
         if (shot.pierce > 0) {
           for (const foe of this.foes()) {
             if (foe === hit) continue;
@@ -1504,7 +1577,7 @@ export class Match {
         }
         if (dist < 0.72) {
           this.state.gold += coin.value;
-          this.float(king.x, king.z, "+" + coin.value);
+          this.float(king.x, king.z, "+" + coin.value + "🪙", "#ffd86b");
           this.state.events.push({ t: "coin", x: king.x, z: king.z });
           continue;
         }
@@ -1520,7 +1593,10 @@ export class Match {
   }
 
   private decay(dt: number): void {
-    for (const building of this.state.buildings) building.pop = Math.min(1, building.pop + dt * 2.4);
+    for (const building of this.state.buildings) {
+      building.pop = Math.min(1, building.pop + dt * 2.4);
+      if (building.flash > 0) building.flash = Math.max(0, building.flash - dt);
+    }
   }
 
   private fadeLight(dt: number): void {
@@ -1606,6 +1682,7 @@ export class Match {
       actor.bossPhase = 1;
       actor.special = 2.5;
       this.say("boss-1", { name: boss.name });
+      this.state.events.push({ t: "boss", x, z });
     }
     const castle = this.castle();
     const dx = (castle?.x ?? 0) - x;
@@ -1713,6 +1790,7 @@ export class Match {
       hero: Boolean(pad.hero),
       oil: false,
       treb: false,
+      flash: 0,
     };
     building.max = this.maxHp(building);
     building.hp = building.max;
@@ -1736,12 +1814,13 @@ export class Match {
     if (building.kind === "castle" && building.branch === "a") hp *= 1.6;
     if (building.kind === "castle" && building.tier >= 3) hp *= 1.28;
     if (building.kind === "wall" && this.nearBridge(building.x, building.z, 3.2)) hp *= 1.4;
+    if (building.kind === "wall" || building.kind === "castle") hp *= 1 + this.talents.fortress * 0.12;
     return hp;
   }
 
   private income(building: Bld): number {
-    if (building.kind === "house") return building.branch === "a" ? 4 : building.branch === "b" ? 3 : 2;
-    if (building.kind === "mill") return building.branch === "a" ? 6 : building.branch === "b" ? 4 : 3;
+    if (building.kind === "house") return (building.branch === "a" ? 4 : building.branch === "b" ? 3 : 2) + this.talents.economy;
+    if (building.kind === "mill") return (building.branch === "a" ? 6 : building.branch === "b" ? 4 : 3) + this.talents.economy;
     if (building.kind === "field") {
       const wind = this.state.buildings.some((mill) => mill.kind === "mill" && mill.alive && mill.branch === "b" && Math.hypot(mill.x - building.x, mill.z - building.z) < 7.5);
       return wind ? 2 : 1;
@@ -1749,28 +1828,43 @@ export class Match {
     return 0;
   }
 
-  private towerStats(building: Bld): { dmg: number; range: number; reload: number; mode: "any" | "sniper" } {
+  private towerStats(building: Bld): { dmg: number; range: number; reload: number; mode: "any" | "sniper"; slow: number; slowAmt: number; aoe: number } {
     let dmg = 12;
     let range = 8.3;
     let reload = 0.8;
     let mode: "any" | "sniper" = "any";
+    let slow = 0;
+    let slowAmt = 0;
+    let aoe = 0;
     if (building.branch === "a") {
       dmg = 6.5;
       range = 7.7;
       reload = 0.28;
-    }
-    if (building.branch === "b") {
+    } else if (building.branch === "b") {
       dmg = 30;
       range = 12.4;
       reload = 1.62;
       mode = "sniper";
+    } else if (building.branch === "c") {
+      const fLv = this.talents.frost;
+      dmg = (building.tier >= 2 ? 13 : 8) * (1 + fLv * 0.15);
+      range = building.tier >= 2 ? 8.8 : 7.8;
+      reload = building.tier >= 2 ? 0.92 : 1.05;
+      slow = (building.tier >= 2 ? 3.0 : 2.4) + fLv * 0.6;
+      slowAmt = building.tier >= 2 ? 0.52 : 0.4;
+      aoe = building.tier >= 2 ? 1.45 : 1.05;
+    }
+    const tLv = this.talents.towers;
+    if (tLv > 0) {
+      range *= 1 + tLv * 0.06;
+      reload /= 1 + tLv * 0.06;
     }
     if (this.hill(building.x, building.z)) range *= 1.18;
     if (this.nearBridge(building.x, building.z, 6.4)) {
       range *= 1.2;
       dmg *= 1.12;
     }
-    return { dmg, range, reload, mode };
+    return { dmg, range, reload, mode, slow, slowAmt, aoe };
   }
 
   private towerTarget(x: number, z: number, range: number, mode: "any" | "sniper"): Actor | null {
@@ -1815,7 +1909,7 @@ export class Match {
   }
 
   private procedural(n: number): WaveGroup[] {
-    const types: EnemyId[] = ["barrel", "thrower", "bat", "slime", "siege", "troll"];
+    const types: EnemyId[] = ["barrel", "thrower", "bat", "slime", "ram", "caster", "siege", "troll"];
     const groups: WaveGroup[] = [];
     const paths = this.level.paths;
     const lanes = Math.min(paths.length, 2 + Math.floor(n / 5));
@@ -1829,14 +1923,14 @@ export class Match {
         gap: 0.7,
       });
     }
-    if (n % 5 === 0) {
+    if (n % 4 === 0) {
       groups.push({
         path: paths[0].id,
         type: "boss",
         count: 1,
         delay: 3,
         gap: 1,
-        boss: { name: "长夜巨像", hp: 700 + n * 70, phases: 3 },
+        boss: { name: "暗影领主·长夜", hp: 620 + n * 70, phases: 3 },
       });
     }
     return groups;
@@ -1963,7 +2057,7 @@ export class Match {
   private applyKingArm(): void {
     const base = WEAPON[this.state.weapon];
     const rank = this.state.kingRank;
-    this.state.king.dmg = base.dmg * (1 + 0.28 * rank);
+    this.state.king.dmg = base.dmg * (1 + 0.28 * rank) * (1 + this.talents.king * 0.1);
     this.state.king.range = base.range * (1 + 0.1 * rank);
   }
 
@@ -2130,6 +2224,22 @@ export class Match {
     return best;
   }
 
+  private nearestTowerOrBuilding(x: number, z: number, range: number): Bld | null {
+    let best: Bld | null = null;
+    let bestScore = 1e9;
+    for (const building of this.state.buildings) {
+      if (!building.alive) continue;
+      const dist = Math.hypot(building.x - x, building.z - z);
+      if (dist > range) continue;
+      const bias = building.kind === "tower" ? -2.0 : building.kind === "barracks" ? -0.8 : 0;
+      if (dist + bias < bestScore) {
+        bestScore = dist + bias;
+        best = building;
+      }
+    }
+    return best;
+  }
+
   private strikeActor(actor: Actor, target: Actor): void {
     if (actor.cd > 0) return;
     actor.cd = actor.reload;
@@ -2142,7 +2252,7 @@ export class Match {
         x: actor.x, z: actor.z, y: actor.flying ? 1.5 : 0.8,
         tx: target.x, tz: target.z, ty: 0.8,
         dmg: this.foeDamage(actor), targetId: target.id, side: "enemy",
-        kind: "enemy", aoe: 0, burn: 0, bounce: 0, pierce: 0, speed: 12,
+        kind: actor.kind === "caster" ? "shadow" : "enemy", aoe: 0, burn: 0, bounce: 0, pierce: 0, speed: actor.kind === "caster" ? 13 : 12,
       });
       return;
     }
@@ -2162,11 +2272,12 @@ export class Match {
         x: actor.x, z: actor.z, y: 0.9,
         tx: building.x, tz: building.z, ty: 0.8,
         dmg: this.foeDamage(actor), targetId: 0, side: "enemy",
-        kind: "enemy", aoe: 0, burn: 0, bounce: 0, pierce: 0, speed: 11,
+        kind: actor.kind === "caster" ? "shadow" : "enemy", aoe: 0, burn: 0, bounce: 0, pierce: 0, speed: actor.kind === "caster" ? 13 : 11,
       });
       return;
     }
-    this.hurtBuilding(building, this.foeDamage(actor));
+    const wallMult = actor.kind === "ram" && building.kind === "wall" ? 1.8 : 1;
+    this.hurtBuilding(building, this.foeDamage(actor) * wallMult);
     this.state.events.push({ t: "hit", x: building.x, z: building.z });
   }
 
@@ -2185,7 +2296,10 @@ export class Match {
     if (actor.side === "ally" && this.keepAura(actor.x, actor.z)) dmg *= 0.85;
     if (actor.side === "ally" && actor.unit && !actor.follow && this.commandPost && this.castle()?.branch === "b") dmg *= 0.83;
     actor.hp -= dmg;
-    actor.flash = 0.1;
+    actor.flash = 0.12;
+    if (actor.side === "enemy" && (actor.kind === "boss" || dmg >= 18)) {
+      this.float(actor.x, actor.z, "-" + Math.round(dmg), actor.kind === "boss" ? "#ff7b6b" : "#ffd08a");
+    }
     if (actor.hp <= 0) this.killActor(actor);
   }
 
@@ -2198,7 +2312,11 @@ export class Match {
       return;
     }
     building.hp -= amount;
-    if (building.kind === "castle") this.state.castleMin = Math.min(this.state.castleMin, Math.max(0, building.hp) / building.max);
+    building.flash = 0.12;
+    if (building.kind === "castle") {
+      this.state.castleMin = Math.min(this.state.castleMin, Math.max(0, building.hp) / building.max);
+      this.state.shake = Math.max(this.state.shake, 0.22);
+    }
     if (building.hp <= 0) this.killBuilding(building);
   }
 
@@ -2217,10 +2335,18 @@ export class Match {
         this.spawnEnemy("slimelet", actor.pathId, actor.pi, actor.x + 0.4, actor.z, null);
         this.spawnEnemy("slimelet", actor.pathId, actor.pi, actor.x - 0.35, actor.z + 0.2, null);
       }
-      const chance = actor.kind === "boss" ? 1 : actor.elite ? 1 : this.state.night === 1 ? 1 : this.has("bounty") ? 0.95 : 0.8;
-      if (this.rng() < chance) {
-        const value = actor.kind === "boss" ? 6 : actor.elite ? 3 : 1;
-        this.dropCoin(actor.x, actor.z, value);
+      if (actor.kind === "boss") {
+        this.state.bossKills += 1;
+        this.state.shake = Math.max(this.state.shake, 0.42);
+        this.dropCoin(actor.x, actor.z, 6);
+        this.dropCoin(actor.x + 0.5, actor.z - 0.3, 6);
+        this.float(actor.x, actor.z, "+12🪙 👑", "#ffd86b");
+      } else {
+        const chance = actor.elite ? 1 : this.state.night === 1 ? 1 : this.has("bounty") ? 0.95 : 0.8;
+        if (this.rng() < chance) {
+          const value = actor.elite ? 3 : 1;
+          this.dropCoin(actor.x, actor.z, value);
+        }
       }
       this.state.events.push({ t: actor.elite ? "boom" : "hit", x: actor.x, z: actor.z });
     }
@@ -2252,8 +2378,9 @@ export class Match {
     });
   }
 
-  private float(x: number, z: number, text: string): void {
-    this.state.floats.push({ id: this.nextId++, x, z, y: 1.4, text, life: 1.3 });
+  private float(x: number, z: number, text: string, color = "#f4efe4"): void {
+    if (this.state.floats.length >= 24) this.state.floats.shift();
+    this.state.floats.push({ id: this.nextId++, x, z, y: 1.4, text, life: 1.25, color });
   }
 
   private say(id: string, extra: { n?: number; name?: string } = {}): void {
@@ -2319,6 +2446,7 @@ export class Match {
     if (actor.side === "enemy" && !actor.flying && this.bridgeHold(actor.x, actor.z)) speed *= 0.62;
     if (actor.kind === "boss" && actor.bossPhase === 2) speed *= 1.45;
     if (actor.kind === "boss" && actor.bossPhase === 3) speed *= 1.2;
+    if (actor.slow > 0 && actor.slowAmt > 0) speed *= Math.max(0.35, 1 - actor.slowAmt);
     return speed;
   }
 

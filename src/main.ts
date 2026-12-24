@@ -7,24 +7,35 @@ import { basic, makeCoin, makeFoe, makeKing, makeLabel, makePad, makePriceBadge,
 import {
   MUTATORS,
   PERK_ORDER,
+  TALENT_DEFS,
+  TALENT_ORDER,
   WEAPONS,
   branchOpen,
+  buildSeededChallenge,
+  computeCrownReward,
+  freshSave,
+  freshTalents,
   hasUnit,
+  hydrateSave,
   levelUnlocked,
   loadSave,
   mutatorsUnlocked,
+  parseSaveJson,
   perkSlots,
   perkUnlocked,
+  refundTalents,
   sanitizeLoadout,
+  talentNextCost,
+  totalSpentCrowns,
   totalStars,
+  upgradeTalent,
   weaponUnlocked,
   writeSave,
-  buildSeededChallenge,
   type SeededChallenge,
 } from "./save";
 import { Match, type Actor, type MatchOpts } from "./sim";
 import { BIOMES, createTerrain, type TerrainField } from "./terrain";
-import type { BuildingKind, Controls, EnemyId, LevelDef, MutatorId, PadDef, PerkId, UnitId, WeaponId } from "./types";
+import type { BuildingKind, Controls, EnemyId, LevelDef, MutatorId, PadDef, PerkId, TalentId, UnitId, WeaponId } from "./types";
 import "./ui.css";
 import { buildScenery, disposeScenery } from "./world";
 
@@ -87,7 +98,9 @@ fx.add(holdRing, focusRing, kingRing);
 const skyColor = new THREE.Color();
 const fogColor = new THREE.Color();
 const mixB = new THREE.Color();
-const sharedMats = new Set<THREE.Material>();
+const hitFlashMat = new THREE.MeshBasicMaterial({ color: "#ffffff" });
+const frostTintMat = new THREE.MeshStandardMaterial({ color: "#7bf3ff", emissive: "#38bdf8", emissiveIntensity: 0.45, roughness: 0.45 });
+const sharedMats = new Set<THREE.Material>([hitFlashMat, frostTintMat]);
 const iconMats = new Map<EnemyId, THREE.SpriteMaterial>();
 
 let terrain: TerrainField = createTerrain(getLevel(1));
@@ -97,6 +110,8 @@ let selected = firstUnlocked();
 let playing = false;
 let helpOpen = false;
 let pauseOpen = false;
+let talentsOpen = false;
+let lastCrownsEarned = 0;
 let committed = false;
 let snap = true;
 let camFull = false;
@@ -124,6 +139,14 @@ dyn.add(previews);
 const ui = mountUi();
 loadLevel(selected);
 paintMenu();
+void hydrateSave(save).then((changed) => {
+  if (!changed) return;
+  sanitizeLoadout(save);
+  selected = firstUnlocked();
+  if (!playing) loadLevel(selected);
+  paintMenu();
+  if (talentsOpen) paintTalents();
+});
 document.body.dataset.mode = "menu";
 window.addEventListener("resize", resize);
 window.visualViewport?.addEventListener("resize", resize);
@@ -191,6 +214,19 @@ window.__dusk = {
   cameraMode: () => (camFull ? "full" : "follow"),
   setCameraMode: (mode: "follow" | "full") => setCameraMode(mode === "full"),
   startChallenge: (kind: "daily" | "weekly") => startChallenge(kind),
+  grantCrowns: (n: number) => {
+    save.crowns += Math.max(0, Math.floor(n));
+    save.crownsEarned += Math.max(0, Math.floor(n));
+    void writeSave(save);
+    paintMenu();
+    if (talentsOpen) paintTalents();
+  },
+  getSave: () => ({ crowns: save.crowns, talents: { ...save.talents }, onboarded: save.onboarded }),
+  openTalents: () => setTalents(true),
+  skipToBossNight: () => {
+    ensurePlay();
+    match.jumpToNight(match.level.nights);
+  },
   state: () => ({
     phase: match.state.phase,
     gold: match.state.gold,
@@ -274,6 +310,7 @@ function optsFor(level: LevelDef, challenge: SeededChallenge | null = null): Mat
       castleBranch: true,
       endless: false,
       tutorial: false,
+      talents: { ...save.talents },
     };
   }
   return {
@@ -293,6 +330,7 @@ function optsFor(level: LevelDef, challenge: SeededChallenge | null = null): Mat
     castleBranch: branchOpen("castle", save),
     endless: Boolean(save.endless && level.id === 10 && (save.unlockAll || save.cleared.includes(10))),
     tutorial: level.id === 1 && !save.cleared.includes(1) && !save.unlockAll,
+    talents: { ...save.talents },
   };
 }
 
@@ -465,8 +503,18 @@ function commitIfNeeded(): void {
     }
     if (result.commandPost) save.commandPost = true;
   }
+  lastCrownsEarned = computeCrownReward({
+    win: result.win,
+    nights: result.nights,
+    stars: result.stars,
+    bossKills: result.bossKills,
+    challenge: Boolean(activeChallenge),
+    endless: match.state.endless,
+  });
+  save.crowns += lastCrownsEarned;
+  save.crownsEarned += lastCrownsEarned;
   sanitizeLoadout(save);
-  writeSave(save);
+  void writeSave(save);
 }
 
 function syncMode(): void {
@@ -486,6 +534,23 @@ function syncWorld(dt: number): void {
   syncFloats();
   syncPreviews();
   syncRings();
+}
+
+function applyMeshTint(root: THREE.Object3D, mat: THREE.Material | null): void {
+  const mode = mat === hitFlashMat ? 1 : mat === frostTintMat ? 2 : 0;
+  if (root.userData.tintMode === mode) return;
+  root.userData.tintMode = mode;
+  root.traverse((node) => {
+    const mesh = node as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    if (mesh.name === "bar" || mesh.name === "barbg" || mesh.name === "disc" || mesh.name === "hp") return;
+    if (mode !== 0) {
+      if (!mesh.userData.origMat) mesh.userData.origMat = mesh.material;
+      mesh.material = mat!;
+    } else if (mesh.userData.origMat) {
+      mesh.material = mesh.userData.origMat;
+    }
+  });
 }
 
 function syncActors(mobile: boolean, dt: number): void {
@@ -530,6 +595,7 @@ function syncActors(mobile: boolean, dt: number): void {
       fg.position.set((width - 0.72) / 2, head, 0);
       bg.position.set(0, head, 0);
     }
+    applyMeshTint(view, actor.flash > 0 ? hitFlashMat : actor.slow > 0 ? frostTintMat : null);
     const disc = view.getObjectByName("disc") as THREE.Mesh | null;
     if (disc) disc.scale.setScalar(Math.max(0.42, actor.r * 1.7));
     if (!actor.alive) view.visible = actor.kind === "king";
@@ -600,6 +666,7 @@ function syncBuildings(): void {
     const pop = building.alive ? 0.78 + 0.22 * building.pop : 1;
     view.scale.setScalar(pop);
     const intact = view.getObjectByName("intact");
+    if (intact) applyMeshTint(intact, building.flash > 0 ? hitFlashMat : null);
     const ruin = view.getObjectByName("ruin");
     if (intact) intact.visible = building.alive;
     if (ruin) ruin.visible = !building.alive;
@@ -724,7 +791,7 @@ function syncFloats(): void {
     seen.add(item.id);
     let sprite = floatViews.get(item.id);
     if (!sprite) {
-      sprite = makeLabel(item.text, "#f4efe4");
+      sprite = makeLabel(item.text, item.color || "#f4efe4");
       floatViews.set(item.id, sprite);
       dyn.add(sprite);
     }
@@ -813,6 +880,27 @@ function drawGlyph(ctx: CanvasRenderingContext2D, type: EnemyId): void {
     ctx.lineTo(8, -10);
     ctx.lineTo(42, 2);
     ctx.lineTo(0, 18);
+    ctx.fill();
+  } else if (type === "ram") {
+    ctx.fillRect(-36, -16, 62, 28);
+    ctx.beginPath();
+    ctx.moveTo(26, -18);
+    ctx.lineTo(44, -2);
+    ctx.lineTo(26, 14);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(-18, 22, 10, 0, Math.PI * 2);
+    ctx.arc(16, 22, 10, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (type === "caster") {
+    ctx.beginPath();
+    ctx.moveTo(0, -34);
+    ctx.lineTo(22, 24);
+    ctx.lineTo(-22, 24);
+    ctx.closePath();
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(22, -16, 10, 0, Math.PI * 2);
     ctx.fill();
   } else if (type === "siege") {
     ctx.fillRect(-34, -14, 68, 26);
@@ -1021,6 +1109,13 @@ function syncHud(): void {
     ui.bossName.textContent = copy.bossPhase(state.boss.name, state.boss.phase);
     ui.bossFill.style.width = `${Math.round((state.boss.hp / state.boss.max) * 100)}%`;
   } else ui.boss.hidden = true;
+  const showOnboard = playing && !save.onboarded && match.level.id === 1 && state.night === 1 && state.phase === "night" && state.buildings.length <= 1;
+  ui.onboard.hidden = !showOnboard;
+  if (playing && !save.onboarded && state.buildings.length > 1 && state.night >= 2) {
+    save.onboarded = true;
+    void writeSave(save);
+  }
+  ui.nightNow.hidden = !(playing && state.phase === "dawn" && state.nextWaveIn > 0.3);
   syncChoices();
   syncResult();
 }
@@ -1108,6 +1203,7 @@ function syncResult(): void {
     copy.resultCastle(Math.round(result.castleRatio * 100)),
     result.econLost ? copy.resultEconBad : copy.resultEconOk,
     copy.resultScore(result.score),
+    copy.crownsReward(lastCrownsEarned),
   ];
   if (activeChallenge) {
     const label = activeChallenge.kind === "daily" ? copy.dailyTitle : copy.weeklyTitle;
@@ -1198,9 +1294,16 @@ function paintMenu(): void {
         <label class="unlock"><input id="unlockAll" type="checkbox" ${save.unlockAll ? "checked" : ""}/> ${escapeText(copy.unlock)}</label>
         <p class="hint">${escapeText(copy.unlockHelp)}</p>
       </div>
-      <p class="progress">${escapeText(copy.progress(save.cleared.length))} · ★ ${totalStars(save)}</p>
+      <p class="progress">${escapeText(copy.progress(save.cleared.length))} · ★ ${totalStars(save)} · 👑 ${save.crowns}</p>
     </div>
     <div class="sheet">
+      <div class="talent-banner">
+        <div class="talent-banner-info">
+          <b>👑 ${escapeText(copy.talentsTitle)}</b>
+          <small>${escapeText(text("可用王冠徽记：" + save.crowns + "（永久强化全关卡）", "Royal Crowns: " + save.crowns + " (permanent upgrades)"))}</small>
+        </div>
+        <button type="button" class="gold" data-act="talents">${escapeText(copy.talentsBtn)}</button>
+      </div>
       <div class="challenge-grid">
         ${renderChallengeCard(daily)}
         ${renderChallengeCard(weekly)}
@@ -1221,6 +1324,7 @@ function paintMenu(): void {
     </div>
     <div class="launch">
       <div class="row">
+        <button type="button" data-act="talents">👑 ${escapeText(copy.talentsBtn)}</button>
         <button type="button" data-act="help">${escapeText(copy.help)}</button>
         <button type="button" class="primary" data-act="start">${escapeText(copy.start)}</button>
       </div>
@@ -1237,6 +1341,7 @@ function mountUi(): {
   menu: HTMLElement;
   result: HTMLElement;
   pause: HTMLElement;
+  talents: HTMLElement;
   gold: HTMLElement;
   night: HTMLElement;
   hp: HTMLElement;
@@ -1245,10 +1350,14 @@ function mountUi(): {
   bossName: HTMLElement;
   bossFill: HTMLElement;
   choices: HTMLElement;
+  onboard: HTMLElement;
+  nightNow: HTMLButtonElement;
   resultTitle: HTMLElement;
   resultBody: HTMLElement;
   next: HTMLButtonElement;
 } {
+  const splash = document.getElementById("splash");
+  if (splash && splash.parentNode) splash.parentNode.removeChild(splash);
   const hud = document.createElement("div");
   hud.id = "hud";
   hud.innerHTML = `
@@ -1259,6 +1368,7 @@ function mountUi(): {
         <span class="pill" id="hp"></span>
       </div>
       <div class="top-actions">
+        <button type="button" class="cam-btn" id="muteBtn" aria-pressed="false" aria-label="${text("静音", "Mute")}">🔊</button>
         <button type="button" class="cam-btn" id="camBtn" aria-pressed="false" data-cam-mode="follow">🗺 ${escapeText(copy.camFull)}</button>
         <button type="button" class="menu-btn" id="pauseBtn" aria-label="${text("菜单", "Menu")}">☰</button>
       </div>
@@ -1267,9 +1377,11 @@ function mountUi(): {
       <div id="bossName"></div>
       <div class="track"><div class="fill" id="bossFill"></div></div>
     </div>
+    <div class="onboard-hint" id="onboardHint" hidden>${escapeText(copy.onboardHint)}</div>
     <div class="down" id="down" hidden></div>
     <div class="stick" id="stick"><div class="knob"></div></div>
     <div class="build-dock" id="buildDock">
+      <button type="button" id="nightNowBtn" class="night-now-btn" hidden>⚔ ${escapeText(copy.startNightBtn)}</button>
       <button type="button" id="undoBtn" class="undo-btn" hidden></button>
       <div class="choice-bar" id="choices"></div>
       <button type="button" id="confirmBtn" class="confirm-btn primary" hidden></button>
@@ -1286,6 +1398,7 @@ function mountUi(): {
     <p id="resultBody" style="white-space:pre-line"></p>
     <div class="row">
       <button type="button" id="nextBtn" class="primary">${copy.next}</button>
+      <button type="button" id="resultTalentsBtn" class="gold">👑 ${copy.talentsBtn}</button>
       <button type="button" id="retryBtn">${copy.retry}</button>
       <button type="button" id="mapBtn">${copy.map}</button>
     </div>`;
@@ -1305,7 +1418,11 @@ function mountUi(): {
   help.className = "card";
   help.hidden = true;
   help.innerHTML = `<h2>${copy.help}</h2><pre id="helpBody"></pre><button type="button" id="helpClose">${copy.close}</button>`;
-  app!.append(hud, menu, result, pause, help);
+  const talents = document.createElement("div");
+  talents.id = "talents";
+  talents.className = "card talents-modal";
+  talents.hidden = true;
+  app!.append(hud, menu, result, pause, help, talents);
   const q = <T extends HTMLElement>(id: string) => {
     const node = document.getElementById(id);
     if (!node) throw new Error("missing " + id);
@@ -1314,7 +1431,24 @@ function mountUi(): {
   const stick = q<HTMLElement>("stick");
   const choices = q<HTMLElement>("choices");
   input.bindStick(stick);
+  const muteBtn = q<HTMLButtonElement>("muteBtn");
+  muteBtn.addEventListener("click", () => {
+    const muted = audio.toggleMute();
+    muteBtn.textContent = muted ? "🔇" : "🔊";
+    muteBtn.setAttribute("aria-pressed", String(muted));
+  });
   q<HTMLButtonElement>("camBtn").addEventListener("click", () => setCameraMode(!camFull));
+  const nightNowBtn = q<HTMLButtonElement>("nightNowBtn");
+  nightNowBtn.addEventListener("click", () => {
+    audio.unlock();
+    if (!save.onboarded) {
+      save.onboarded = true;
+      void writeSave(save);
+    }
+    match.forceNight();
+  });
+  q<HTMLButtonElement>("resultTalentsBtn").addEventListener("click", () => setTalents(true));
+  talents.addEventListener("click", onTalentsClick);
   window.addEventListener("keydown", (event) => {
     if (!event.repeat && event.code === "KeyV" && document.body.dataset.mode === "play" && !helpOpen && !pauseOpen) {
       setCameraMode(!camFull);
@@ -1378,6 +1512,7 @@ function mountUi(): {
     menu,
     result,
     pause,
+    talents,
     gold: q("gold"),
     night: q("night"),
     hp: q("hp"),
@@ -1386,10 +1521,74 @@ function mountUi(): {
     bossName: q("bossName"),
     bossFill: q("bossFill"),
     choices,
+    onboard: q("onboardHint"),
+    nightNow: nightNowBtn,
     resultTitle: q("resultTitle"),
     resultBody: q("resultBody"),
     next: q("nextBtn"),
   };
+}
+
+function setTalents(open: boolean): void {
+  talentsOpen = open;
+  ui.talents.hidden = !open;
+  if (open) paintTalents();
+}
+
+function paintTalents(): void {
+  const spent = totalSpentCrowns(save.talents);
+  const rows = TALENT_ORDER.map((id) => {
+    const def = TALENT_DEFS[id];
+    const lv = save.talents[id] || 0;
+    const cost = talentNextCost(id, lv);
+    const canBuy = cost !== null && save.crowns >= cost;
+    const btnText = cost === null ? copy.talentsMax : copy.talentsUpgrade(cost);
+    return '<div class="talent-row">' +
+      '<div class="talent-meta">' +
+        '<div class="talent-title"><span>' + def.icon + " " + escapeText(copy.talentName(id)) + '</span><em>Lv.' + lv + "/" + def.max + '</em></div>' +
+        '<div class="talent-desc">' + escapeText(copy.talentDetail(id, lv)) + '</div>' +
+      '</div>' +
+      '<button type="button" class="' + (canBuy ? "primary" : "") + '" data-talent-buy="' + id + '" ' + (canBuy ? "" : "disabled") + '>' + escapeText(btnText) + '</button>' +
+    '</div>';
+  }).join("");
+  ui.talents.innerHTML =
+    '<div class="talents-head"><h2>👑 ' + escapeText(copy.talentsTitle) + '</h2><span class="pill">👑 ' + save.crowns + '</span></div>' +
+    '<div class="talents-list">' + rows + '</div>' +
+    '<div class="row talents-foot">' +
+      '<button type="button" data-talent-act="reset" ' + (spent > 0 ? "" : "disabled") + '>' + escapeText(copy.talentsReset) + " (+" + spent + "👑)" + '</button>' +
+      '<button type="button" class="primary" data-talent-act="close">' + escapeText(copy.close) + '</button>' +
+    '</div>';
+}
+
+function onTalentsClick(event: MouseEvent): void {
+  const target = event.target as HTMLElement;
+  const buy = target.closest<HTMLElement>("[data-talent-buy]");
+  if (buy && !buy.hasAttribute("disabled")) {
+    const id = buy.dataset.talentBuy as TalentId;
+    if (upgradeTalent(save, id)) {
+      audio.unlock();
+      audio.play("talent");
+      void writeSave(save);
+      if (!playing) loadLevel(selected);
+      paintMenu();
+      paintTalents();
+    }
+    return;
+  }
+  const actBtn = target.closest<HTMLElement>("[data-talent-act]");
+  if (!actBtn) return;
+  if (actBtn.dataset.talentAct === "reset") {
+    if (refundTalents(save) > 0) {
+      audio.unlock();
+      audio.play("ui");
+      void writeSave(save);
+      if (!playing) loadLevel(selected);
+      paintMenu();
+      paintTalents();
+    }
+  } else if (actBtn.dataset.talentAct === "close") {
+    setTalents(false);
+  }
 }
 
 function setHelp(open: boolean): void {
@@ -1469,6 +1668,7 @@ function onMenuClick(event: MouseEvent): void {
     if (selected !== 10 && save.endless) save.endless = false;
     startPlay(false);
   }
+  if (target.closest("[data-act=talents]")) setTalents(true);
   if (target.closest("[data-act=help]")) setHelp(true);
 }
 
@@ -1496,8 +1696,10 @@ function selfTest(): string[] {
   try {
     for (const weapon of ["hunt", "heavy", "rune"] as const) makeKing(weapon);
     for (const unit of ["spear", "crossbow", "knight", "fire", "golem"] as const) makeUnit(unit);
-    for (const foe of ["barrel", "thrower", "bat", "siege", "troll", "slime", "slimelet", "necro", "boss"] as const) makeFoe(foe);
+    for (const foe of ["barrel", "thrower", "bat", "siege", "ram", "caster", "troll", "slime", "slimelet", "necro", "boss"] as const) makeFoe(foe);
     for (const kind of kinds) makeStructure(kind, 1, null, kind === "barracks" ? "spear" : null, false, 4, kind === "wall");
+    makeStructure("tower", 1, "c", null, false, 4, false);
+    makeStructure("tower", 2, "c", null, false, 4, false);
   } catch (error) {
     issues.push("mesh " + String(error));
   }
@@ -1644,5 +1846,105 @@ function selfTest(): string[] {
   const wB = buildSeededChallenge("weekly", new Date("2026-12-26T00:00:00Z"));
   if (dA.key !== dB.key || dA.levelId !== dB.levelId || dA.weapon !== dB.weapon) issues.push("daily challenge not deterministic");
   if (wA.key !== wB.key || wA.levelId !== wB.levelId || wA.weapon !== wB.weapon) issues.push("weekly challenge not deterministic");
+
+  // v2 Tests: Talents, Frost Tower slow debuff, Ram/Caster/Boss spawn & defeat, Save round-trip
+  try {
+    const blank = emptyControls();
+    const l1 = getLevel(1);
+    const noTal = new Match({ ...optsFor(l1), mutators: [], talents: freshTalents() });
+    const boosted = { ...freshTalents(), treasury: 2, fortress: 2, king: 2, towers: 2, economy: 2, frost: 2 };
+    const withTal = new Match({ ...optsFor(l1), mutators: [], talents: boosted });
+    if (withTal.state.gold !== noTal.state.gold + 6) issues.push("treasury talent gold mismatch");
+    const c0 = noTal.state.buildings.find((b) => b.kind === "castle");
+    const c1 = withTal.state.buildings.find((b) => b.kind === "castle");
+    if (!c0 || !c1 || c1.max <= c0.max) issues.push("fortress talent castle hp mismatch");
+    if (withTal.state.king.dmg <= noTal.state.king.dmg || withTal.state.skillMax >= noTal.state.skillMax) {
+      issues.push("king talent dmg/cd mismatch");
+    }
+
+    // Frost Tower build & slow debuff
+    const towerPad = l1.pads.find((p) => p.kind === "tower");
+    if (!towerPad) issues.push("L1 missing tower pad");
+    else {
+      const frostMatch = new Match({ ...optsFor(l1), mutators: [], talents: boosted });
+      frostMatch.grant(20);
+      frostMatch.teleport(towerPad.x - 1.1, towerPad.z);
+      frostMatch.step(1 / 60, blank);
+      const frostIdx = frostMatch.state.actions.findIndex((a) => a.key === "tower-frost");
+      if (frostIdx < 0) issues.push("tower-frost build option missing");
+      else {
+        frostMatch.step(1 / 60, { ...blank, choicePick: frostIdx });
+        const frostTower = frostMatch.state.buildings.find((b) => b.padId === towerPad.id && b.branch === "c");
+        if (!frostTower) issues.push("frost tower did not build");
+        else {
+          let slowed = false;
+          for (let i = 0; i < 240; i++) {
+            frostMatch.step(0.1, blank);
+            if (frostMatch.state.actors.some((a) => a.side === "enemy" && a.slow > 0 && a.slowAmt > 0)) {
+              slowed = true;
+              break;
+            }
+          }
+          if (!slowed) issues.push("frost tower did not apply slow debuff");
+        }
+      }
+    }
+
+    // Ram, Caster & Boss spawn & defeat on Level 3 final night
+    const l3 = getLevel(3);
+    const bossMatch = new Match({
+      ...optsFor(l3),
+      mutators: [],
+      unlockAll: true,
+      hasCross: true,
+      hasKnight: true,
+      hasFire: true,
+      hasGolem: true,
+      towerBranch: true,
+      wallBranch: true,
+      castleBranch: true,
+      millOpen: true,
+      houseBranch: true,
+      talents: boosted,
+    });
+    bossMatch.buildAll();
+    bossMatch.jumpToNight(l3.nights);
+    let sawBoss = false;
+    let sawRam = false;
+    let sawCaster = false;
+    for (let i = 0; i < 120; i++) {
+      bossMatch.step(0.1, blank);
+      for (const a of bossMatch.state.actors) {
+        if (a.kind === "boss") sawBoss = true;
+        if (a.kind === "ram") sawRam = true;
+        if (a.kind === "caster") sawCaster = true;
+      }
+      if (sawBoss && sawRam && sawCaster) break;
+    }
+    if (!sawBoss) issues.push("L3 milestone boss did not spawn");
+    if (!sawRam) issues.push("L3 battering ram did not spawn");
+    if (!sawCaster) issues.push("L3 shadow caster did not spawn");
+    const bossActor = bossMatch.state.actors.find((a) => a.alive && a.kind === "boss");
+    if (bossActor) {
+      bossMatch.state.king.dmg = 999;
+      bossMatch.teleport(bossActor.x - 1.5, bossActor.z);
+      for (let i = 0; i < 40 && bossActor.alive; i++) bossMatch.step(0.1, blank);
+      if (bossActor.alive || bossMatch.state.bossKills < 1) issues.push("boss defeat did not record bossKills");
+    }
+
+    // Save/load & talent upgrade/refund round-trip
+    const s0 = freshSave();
+    s0.crowns = computeCrownReward({ win: true, nights: 5, stars: 3, bossKills: 1, challenge: false, endless: false });
+    if (s0.crowns < 10) issues.push("crown reward too low: " + s0.crowns);
+    const beforeCrowns = s0.crowns;
+    if (!upgradeTalent(s0, "towers") || s0.talents.towers !== 1) issues.push("talent upgrade failed");
+    const roundTrip = parseSaveJson(JSON.stringify(s0));
+    if (roundTrip.talents.towers !== 1 || roundTrip.crowns !== s0.crowns) issues.push("save round-trip lost talent state");
+    const refunded = refundTalents(roundTrip);
+    if (refunded <= 0 || roundTrip.crowns !== beforeCrowns || roundTrip.talents.towers !== 0) issues.push("talent refund failed");
+  } catch (err) {
+    issues.push("v2 test " + String(err));
+  }
+
   return issues;
 }

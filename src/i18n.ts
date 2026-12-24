@@ -1,4 +1,4 @@
-import type { BuildAction, MutatorId, PerkId, UnitId, WeaponId } from "./types";
+import type { BuildAction, MutatorId, PerkId, TalentId, UnitId, WeaponId } from "./types";
 
 export type Lang = "zh" | "en";
 
@@ -90,6 +90,16 @@ export interface Copy {
   endlessPlay: string;
   endlessLock: string;
   loadoutJump: string;
+  talentsBtn: string;
+  talentsTitle: string;
+  talentsReset: string;
+  talentsMax: string;
+  talentsUpgrade: (cost: number) => string;
+  talentName: (id: TalentId) => string;
+  talentDetail: (id: TalentId, lv: number) => string;
+  crownsReward: (n: number) => string;
+  onboardHint: string;
+  startNightBtn: string;
 }
 
 const zh = {
@@ -106,6 +116,8 @@ const zh = {
   tower: ["箭塔", "自己找最近的敌人射"],
   "tower-a": ["连弩塔", "射得快，适合清小怪"],
   "tower-b": ["狙弩塔", "射程更远，优先打攻城车、巨魔和飞行单位"],
+  "tower-frost": ["冰霜塔", "冰晶溅射，冻慢一整片敌人"],
+  "tower-frost-2": ["寒晶塔", "更强的范围减速与冰霜伤害"],
   "castle-a": ["王城", "血量 +60%，附近友军减伤，并架起弩炮"],
   "castle-b": ["指挥所", "跟随的部队更快，驻守更耐打，下一局多一个祝福槽"],
   "castle-3": ["加固主城", "城墙再厚一截，弩炮射得更快"],
@@ -136,6 +148,8 @@ const en: Record<keyof typeof zh, [string, string]> = {
   tower: ["Arrow tower", "Shoots the nearest enemy"],
   "tower-a": ["Repeater", "Fast shots for small enemies"],
   "tower-b": ["Sniper", "Long range, prefers siege, trolls, and fliers"],
+  "tower-frost": ["Frost Spire", "Chills and slows enemies in an icy splash"],
+  "tower-frost-2": ["Glacier Spire", "Deeper chill, wider frost burst and damage"],
   "castle-a": ["Royal keep", "+60% health, nearby armor, and a ballista"],
   "castle-b": ["Command", "Rallied troops move faster. Next run gains a perk slot"],
   "castle-3": ["Reinforce keep", "More health, faster ballista"],
@@ -339,7 +353,9 @@ export function createCopy(lang: Lang): Copy {
         if (id === "aegis") return "城防护盾挡下了这一下";
         if (id === "boss-1") return `${name ?? "巨像"}在召人`;
         if (id === "boss-2") return `${name ?? "巨像"}开始撞墙`;
-        if (id === "boss-3") return `${name ?? "巨像"}狂暴了`;
+        if (id === "boss-3") return `${name ?? "暗影领主"}狂暴了`;
+        if (id === "boss-summon") return `${name ?? "暗影领主"}召出了暗影兵！`;
+        if (id === "boss-shock") return `${name ?? "暗影领主"}震碎了地面！`;
         if (id === "down") return "国王倒了，过几秒在主城爬起来";
         if (id === "tut-move") return mobile ? "拖动左下摇杆移动，走到发亮的地块旁边。" : "WASD 移动。走到发亮的地块旁边。";
         if (id === "tut-build") return mobile ? "点下方「建造」按钮确认建造，不会自动扣钱。" : "按空格或点下方「建造」确认建造，不会自动扣钱。";
@@ -354,7 +370,9 @@ export function createCopy(lang: Lang): Copy {
       if (id === "aegis") return "The aegis stopped that hit";
       if (id === "boss-1") return `${name ?? "The giant"} is calling`;
       if (id === "boss-2") return `${name ?? "The giant"} charges the walls`;
-      if (id === "boss-3") return `${name ?? "The giant"} is enraged`;
+      if (id === "boss-3") return `${name ?? "Dusk Lord"} is enraged`;
+      if (id === "boss-summon") return `${name ?? "Dusk Lord"} summons minions!`;
+      if (id === "boss-shock") return `${name ?? "Dusk Lord"} unleashes a shockwave!`;
       if (id === "down") return "The king is down";
       if (id === "tut-move") return mobile ? "Drag the left stick to ride up to a glowing pad." : "WASD. Ride up to a glowing pad.";
       if (id === "tut-build") return mobile ? "Tap Build below to confirm—no auto-spending." : "Press Space or click Build below to confirm.";
@@ -382,6 +400,41 @@ export function createCopy(lang: Lang): Copy {
     endlessPlay: zhOn ? "进入长夜" : "Play Endless",
     endlessLock: zhOn ? "通关第 10 关或勾选「全部解锁」后可进长夜" : "Clear Land 10 or enable Unlock All for Endless",
     loadoutJump: zhOn ? "配装 / 变体 ↓" : "Loadout ↓",
+    talentsBtn: zhOn ? "王廷天赋" : "Royal Talents",
+    talentsTitle: zhOn ? "王廷天赋" : "Royal Talents",
+    talentsReset: zhOn ? "重置退还" : "Refund All",
+    talentsMax: zhOn ? "已满级" : "MAX",
+    talentsUpgrade: (cost) => (zhOn ? `升级 (${cost}👑)` : `Upgrade (${cost}👑)`),
+    talentName: (id) => {
+      const m: Record<TalentId, [string, string]> = {
+        towers: ["箭楼精工", "Tower Craft"],
+        fortress: ["石墙加固", "Stone Masonry"],
+        king: ["王室剑术", "Royal Arms"],
+        treasury: ["开局军费", "War Chest"],
+        economy: ["丰饶税赋", "Crown Tithe"],
+        frost: ["极寒符文", "Permafrost"],
+      };
+      return m[id][zhOn ? 0 : 1];
+    },
+    talentDetail: (id, lv) => {
+      if (zhOn) {
+        if (id === "towers") return `箭塔射程与攻速 +${lv * 6}%（下级 +${(lv + 1) * 6}%）`;
+        if (id === "fortress") return `城墙与主城血量 +${lv * 12}%（下级 +${(lv + 1) * 12}%）`;
+        if (id === "king") return `国王伤害 +${lv * 10}%、技能冷却 -${lv * 7}%`;
+        if (id === "treasury") return `每局开局多带 +${lv * 3} 金币`;
+        if (id === "economy") return `民居与风车每波额外产 +${lv} 金`;
+        return `冰霜减速 +${(lv * 0.6).toFixed(1)} 秒、冰伤 +${lv * 15}%`;
+      }
+      if (id === "towers") return `Tower range & fire rate +${lv * 6}%`;
+      if (id === "fortress") return `Wall & Keep HP +${lv * 12}%`;
+      if (id === "king") return `King damage +${lv * 10}%, skill CD -${lv * 7}%`;
+      if (id === "treasury") return `+${lv * 3} starting gold each run`;
+      if (id === "economy") return `+${lv} dawn gold per house & mill`;
+      return `Frost slow +${(lv * 0.6).toFixed(1)}s, frost dmg +${lv * 15}%`;
+    },
+    crownsReward: (n) => (zhOn ? `本局获得：👑 +${n} 王冠徽记` : `Earned: 👑 +${n} Royal Crowns`),
+    onboardHint: zhOn ? "点发光地基建一座塔，再点「迎战黑夜」" : "Step to a glowing pad to build a tower, then tap Start Night",
+    startNightBtn: zhOn ? "迎战黑夜" : "Start Night",
   };
 }
 

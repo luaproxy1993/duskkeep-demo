@@ -1,4 +1,5 @@
-import type { MetaSave, MutatorId, PerkId, WeaponId } from "./types";
+import type { MetaSave, MutatorId, PerkId, TalentId, Talents, WeaponId } from "./types";
+import { readPersistentItem, readSyncItem, writePersistentItem } from "./xhs-storage";
 
 const KEY = "duskkeep-meta-v1";
 
@@ -32,6 +33,96 @@ export const MUTATORS: MutatorId[] = [
   "moreBats",
 ];
 
+export interface TalentDef {
+  id: TalentId;
+  max: number;
+  costs: readonly number[];
+  icon: string;
+}
+
+export const TALENT_ORDER: TalentId[] = ["towers", "fortress", "king", "treasury", "economy", "frost"];
+
+export const TALENT_DEFS: Record<TalentId, TalentDef> = {
+  towers: { id: "towers", max: 5, costs: [2, 4, 7, 11, 16], icon: "🏹" },
+  fortress: { id: "fortress", max: 5, costs: [2, 4, 7, 11, 16], icon: "🧱" },
+  king: { id: "king", max: 5, costs: [2, 4, 7, 11, 16], icon: "⚔" },
+  treasury: { id: "treasury", max: 5, costs: [3, 5, 8, 12, 18], icon: "🪙" },
+  economy: { id: "economy", max: 5, costs: [3, 6, 10, 15, 22], icon: "🌾" },
+  frost: { id: "frost", max: 5, costs: [2, 4, 7, 11, 16], icon: "❄" },
+};
+
+export function freshTalents(): Talents {
+  return {
+    towers: 0,
+    fortress: 0,
+    king: 0,
+    treasury: 0,
+    economy: 0,
+    frost: 0,
+  };
+}
+
+export function sanitizeTalents(raw: unknown): Talents {
+  const base = freshTalents();
+  if (!raw || typeof raw !== "object") return base;
+  const src = raw as Partial<Record<TalentId, unknown>>;
+  for (const id of TALENT_ORDER) {
+    const val = src[id];
+    if (typeof val === "number" && Number.isFinite(val)) {
+      base[id] = Math.max(0, Math.min(TALENT_DEFS[id].max, Math.floor(val)));
+    }
+  }
+  return base;
+}
+
+export function talentNextCost(id: TalentId, level: number): number | null {
+  const def = TALENT_DEFS[id];
+  if (level >= def.max) return null;
+  return def.costs[level] ?? null;
+}
+
+export function totalSpentCrowns(talents: Talents): number {
+  let sum = 0;
+  for (const id of TALENT_ORDER) {
+    const lv = talents[id] || 0;
+    const costs = TALENT_DEFS[id].costs;
+    for (let i = 0; i < lv && i < costs.length; i++) sum += costs[i];
+  }
+  return sum;
+}
+
+export function upgradeTalent(save: MetaSave, id: TalentId): boolean {
+  const cur = save.talents[id] || 0;
+  const cost = talentNextCost(id, cur);
+  if (cost === null || save.crowns < cost) return false;
+  save.crowns -= cost;
+  save.talents[id] = cur + 1;
+  return true;
+}
+
+export function refundTalents(save: MetaSave): number {
+  const spent = totalSpentCrowns(save.talents);
+  if (spent <= 0) return 0;
+  save.crowns += spent;
+  save.talents = freshTalents();
+  return spent;
+}
+
+export function computeCrownReward(opts: {
+  win: boolean;
+  nights: number;
+  stars: number;
+  bossKills: number;
+  challenge: boolean;
+  endless: boolean;
+}): number {
+  const base = Math.max(1, opts.nights) * 2;
+  const winBonus = opts.win ? 5 + opts.stars * 2 : 1;
+  const bossBonus = opts.bossKills * 3;
+  const modeBonus = opts.challenge ? 3 : opts.endless ? 2 : 0;
+  return Math.max(2, base + winBonus + bossBonus + modeBonus);
+}
+
 export function freshSave(): MetaSave {
   return {
     v: 1,
@@ -46,15 +137,24 @@ export function freshSave(): MetaSave {
     endless: false,
     dailyBest: {},
     weeklyBest: {},
+    crowns: 0,
+    crownsEarned: 0,
+    talents: freshTalents(),
+    onboarded: false,
   };
 }
 
-export function loadSave(): MetaSave {
+export function parseSaveJson(raw: string | null): MetaSave {
+  if (!raw) return freshSave();
   try {
-    const raw = localStorage.getItem(KEY);
-    if (!raw) return freshSave();
     const parsed = JSON.parse(raw) as Partial<MetaSave>;
     const base = freshSave();
+    const crowns = typeof parsed.crowns === "number" && Number.isFinite(parsed.crowns) ? Math.max(0, Math.floor(parsed.crowns)) : 0;
+    const talents = sanitizeTalents(parsed.talents);
+    const crownsEarned =
+      typeof parsed.crownsEarned === "number" && Number.isFinite(parsed.crownsEarned)
+        ? Math.max(crowns + totalSpentCrowns(talents), Math.floor(parsed.crownsEarned))
+        : crowns + totalSpentCrowns(talents);
     return {
       ...base,
       ...parsed,
@@ -69,14 +169,30 @@ export function loadSave(): MetaSave {
       weapon: parsed.weapon === "heavy" || parsed.weapon === "rune" || parsed.weapon === "hunt" ? parsed.weapon : "hunt",
       dailyBest: sanitizeBestMap(parsed.dailyBest),
       weeklyBest: sanitizeBestMap(parsed.weeklyBest),
+      crowns,
+      crownsEarned,
+      talents,
+      onboarded: Boolean(parsed.onboarded),
     };
   } catch {
     return freshSave();
   }
 }
 
-export function writeSave(save: MetaSave): void {
-  localStorage.setItem(KEY, JSON.stringify(save));
+export function loadSave(): MetaSave {
+  return parseSaveJson(readSyncItem(KEY));
+}
+
+export async function hydrateSave(target: MetaSave): Promise<boolean> {
+  const raw = await readPersistentItem(KEY);
+  if (!raw) return false;
+  const loaded = parseSaveJson(raw);
+  Object.assign(target, loaded);
+  return true;
+}
+
+export function writeSave(save: MetaSave): Promise<boolean> {
+  return writePersistentItem(KEY, JSON.stringify(save));
 }
 
 export function totalStars(save: MetaSave): number {

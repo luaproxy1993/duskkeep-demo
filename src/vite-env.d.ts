@@ -24,6 +24,10 @@ interface DuskApi {
   cameraMode: () => "follow" | "full";
   setCameraMode: (mode: "follow" | "full") => void;
   startChallenge: (kind: "daily" | "weekly") => void;
+  grantCrowns: (n: number) => void;
+  getSave: () => { crowns: number; talents: Record<string, number>; onboarded: boolean };
+  openTalents: () => void;
+  skipToBossNight: () => void;
   state: () => {
     phase: string;
     gold: number;

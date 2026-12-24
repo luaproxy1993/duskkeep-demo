@@ -6,9 +6,22 @@
     <meta name="theme-color" content="#14342c" />
     <link rel="icon" href="data:," />
     <title>暮守王国</title>
+    <style>
+      html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #14342c; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; overflow: hidden; }
+      #splash { position: fixed; top: 0; right: 0; bottom: 0; left: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; color: #f4efe4; background: radial-gradient(circle at 50% 35%, #1f4d40 0%, #102620 75%); }
+      #splash .crest { font-size: 42px; margin-bottom: 10px; }
+      #splash h1 { margin: 0 0 8px; font-size: 26px; letter-spacing: 2px; color: #ffe394; }
+      #splash p { margin: 0; font-size: 14px; color: rgba(244, 239, 228, 0.82); }
+    </style>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div id="splash">
+        <div class="crest">🏰</div>
+        <h1>暮守王国</h1>
+        <p>守住暮色城墙 · 正在进入王国战场…</p>
+      </div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -223,7 +223,7 @@ export const LEVELS: LevelDef[] = [
       [g("e", "barrel", 8), g("se", "bat", 5, 2), g("ne", "barrel", 5, 3)],
       [g("ne", "bat", 6), g("se", "bat", 5, 1.5), g("e", "barrel", 8, 2)],
       [g("e", "thrower", 6), g("ne", "bat", 6, 1), g("se", "barrel", 8, 2)],
-      [g("e", "barrel", 10), g("ne", "bat", 7, 1), g("se", "bat", 6, 2), g("e", "thrower", 4, 4)],
+      [g("e", "boss", 1, 1.8, 1), g("ne", "caster", 2, 1.2, 1.6), g("se", "ram", 1, 2.8, 1), g("e", "barrel", 7, 2.2)],
     ],
   },
   {
@@ -411,11 +411,11 @@ export const LEVELS: LevelDef[] = [
       [g("b", "barrel", 6), g("c", "barrel", 5, 2)],
       [g("a", "barrel", 5), g("d", "barrel", 5, 1.5), g("b", "thrower", 3, 3)],
       [g("b", "bat", 4), g("c", "barrel", 6, 1), g("a", "thrower", 3, 2)],
-      [g("a", "siege", 1), g("d", "siege", 1, 2, 1), g("b", "barrel", 6, 1), g("c", "bat", 4, 2)],
+      [g("a", "ram", 1), g("d", "caster", 2, 1.4, 1.4), g("b", "barrel", 6, 1), g("c", "bat", 4, 2)],
       [g("a", "barrel", 6), g("b", "bat", 5, 1), g("c", "bat", 5, 1.4), g("d", "thrower", 4, 2)],
       [g("b", "siege", 1), g("c", "siege", 1, 2, 1), g("a", "bat", 5, 0.5), g("d", "barrel", 7, 2)],
       [g("a", "barrel", 7), g("b", "barrel", 6, 1), g("c", "bat", 6, 0.6), g("d", "siege", 1, 3, 1)],
-      [g("a", "siege", 1), g("b", "bat", 6, 0.4), g("c", "bat", 6, 0.8), g("d", "siege", 1, 2, 1), g("b", "barrel", 6, 3)],
+      [g("b", "boss", 1, 2, 1), g("a", "ram", 1, 1.2, 1), g("c", "caster", 2, 1.8, 1.5), g("d", "bat", 5, 0.8)],
     ],
   },
   {
@@ -650,8 +650,8 @@ export const LEVELS: LevelDef[] = [
       [
         g("e", "boss", 1, 2, 1),
         g("n", "bat", 6, 0.2),
-        g("s", "slime", 4, 1),
-        g("e", "siege", 1, 6, 1),
+        g("s", "caster", 2, 1.2, 1.5),
+        g("e", "ram", 1, 4.5, 1),
         g("n", "necro", 1, 4, 1),
       ],
     ],
@@ -659,9 +659,11 @@ export const LEVELS: LevelDef[] = [
 ];
 
 const bossNight: Record<number, { name: string; hp: number; phases: 2 | 3 }> = {
+  3: { name: "暗影领主·鸦冠", hp: 340, phases: 2 },
   5: { name: "冰湖巨魔", hp: 460, phases: 2 },
+  6: { name: "暗影领主·蚀桥", hp: 540, phases: 2 },
   9: { name: "王陵守卫", hp: 620, phases: 2 },
-  10: { name: "暮蚀巨像", hp: 980, phases: 3 },
+  10: { name: "暗影领主·暮蚀王", hp: 980, phases: 3 },
 };
 
 for (const level of LEVELS) {

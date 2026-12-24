@@ -4,14 +4,18 @@ export type EnemyId =
   | "thrower"
   | "bat"
   | "siege"
+  | "ram"
+  | "caster"
   | "troll"
   | "slime"
   | "slimelet"
   | "necro"
   | "boss";
 export type BuildingKind = "castle" | "house" | "field" | "mill" | "wall" | "tower" | "barracks";
-export type Branch = "a" | "b";
+export type Branch = "a" | "b" | "c";
 export type WeaponId = "hunt" | "heavy" | "rune";
+export type TalentId = "towers" | "fortress" | "king" | "treasury" | "economy" | "frost";
+export type Talents = Record<TalentId, number>;
 export type PerkId =
   | "harvest"
   | "bastion"
@@ -143,4 +147,9 @@ export interface MetaSave {
   /** Best wave and stars for a dated daily or weekly seed. Key is YYYY-MM-DD or the Monday of that week. */
   dailyBest: Record<string, { wave: number; stars: number }>;
   weeklyBest: Record<string, { wave: number; stars: number }>;
+  /** Persistent Royal Talent currency (王冠徽记). */
+  crowns: number;
+  crownsEarned: number;
+  talents: Talents;
+  onboarded: boolean;
 }

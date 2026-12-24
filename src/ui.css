@@ -19,7 +19,7 @@
 * { box-sizing: border-box; }
 html, body, #app { margin: 0; height: 100%; overflow: hidden; background: #14342c; user-select: none; -webkit-user-select: none; }
 button { touch-action: manipulation; }
-#app { position: fixed; inset: 0; }
+#app { position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0; }
 canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 button, label.unlock { font: inherit; color: inherit; }
 button {
@@ -84,7 +84,7 @@ button.gold { background: var(--gold); }
   transform: translateX(-50%);
   z-index: 4;
   pointer-events: none;
-  max-width: min(560px, calc(100% - 120px));
+  max-width: calc(100% - 120px); max-width: min(560px, calc(100% - 120px));
   text-align: center;
 }
 .boss { top: calc(52px + var(--dw-safe-top)); }
@@ -134,7 +134,7 @@ button.gold { background: var(--gold); }
   left: 50%;
   transform: translateX(-50%);
   bottom: calc(22px + var(--dw-safe-bottom));
-  width: min(420px, calc(100vw - 180px));
+  width: calc(100vw - 180px); max-width: 420px; width: min(420px, calc(100vw - 180px));
   z-index: 6;
   display: flex;
   flex-direction: column;
@@ -178,7 +178,7 @@ body:not(.touch) .stick { display: none; }
 #choices:empty { display: none; }
 .tight { padding: 0 8px; font-size: 13px; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
-#choices { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; max-width: min(440px, 100%); }
+#choices { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; max-width: 100%; max-width: min(440px, 100%); }
 .choice { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; min-width: 108px; }
 .choice b { font-weight: 650; }
 .choice small { font-size: 12px; opacity: 0.8; }
@@ -204,7 +204,7 @@ body:not(.touch) .stick { display: none; }
   top: calc(12px + var(--dw-safe-top));
   left: calc(12px + var(--dw-safe-left));
   bottom: calc(12px + var(--dw-safe-bottom));
-  width: min(420px, calc(100vw - 24px));
+  width: calc(100vw - 24px); max-width: 420px; width: min(420px, calc(100vw - 24px));
   background: var(--paper);
   color: var(--ink);
   border: 1px solid var(--line);
@@ -275,7 +275,7 @@ h1 {
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
-  width: min(440px, calc(100vw - 32px));
+  width: calc(100vw - 32px); max-width: 440px; width: min(440px, calc(100vw - 32px));
   background: var(--paper);
   border: 1px solid var(--line);
   box-shadow: 4px 4px 0 var(--line);
@@ -319,7 +319,7 @@ body[data-mode="result"] .stick { display: none; }
   .dock .help-inline { display: inline-flex; }
 }
 @media (max-width: 860px) and (orientation: landscape) {
-  .panel { width: min(360px, 46vw); }
+  .panel { width: 46vw; max-width: 360px; width: min(360px, 46vw); }
   h1 { font-size: 28px; }
   .tag { display: none; }
   .stick { width: 96px; height: 96px; }
@@ -386,7 +386,7 @@ body[data-mode="result"] .stick { display: none; }
     left: auto;
     right: calc(12px + var(--dw-safe-right));
     transform: none;
-    width: min(340px, 48vw);
+    width: 48vw; max-width: 340px; width: min(340px, 48vw);
   }
 }
 
@@ -505,4 +505,158 @@ body[data-mode="result"] .stick { display: none; }
 }
 @media (max-width: 360px) {
   .challenge-grid { grid-template-columns: 1fr; }
+}
+
+
+/* === v2 Royal Talents, Onboarding Hint, Boss HUD & Mobile Safe-Area === */
+.talent-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(226, 177, 58, 0.2), rgba(20, 52, 44, 0.85));
+  border: 1px solid rgba(226, 177, 58, 0.48);
+}
+.talent-banner-info {
+  display: flex;
+  flex-direction: column;
+  margin-right: 10px;
+}
+.talent-banner-info b {
+  font-size: 14px;
+  color: #ffe394;
+}
+.talent-banner-info small {
+  font-size: 12px;
+  color: rgba(244, 239, 228, 0.86);
+  margin-top: 2px;
+}
+.talents-modal {
+  z-index: 40;
+  width: calc(100vw - 24px);
+  max-width: 440px;
+  width: min(440px, calc(100vw - 24px));
+  max-height: 82vh;
+  display: flex;
+  flex-direction: column;
+}
+.talents-modal[hidden] {
+  display: none !important;
+}
+.talents-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.talents-head h2 {
+  margin: 0;
+  font-size: 18px;
+  color: var(--ink);
+}
+.talents-head .pill {
+  background: #14342c;
+  color: #ffe394;
+  border-color: #14342c;
+}
+.talents-list {
+  overflow-y: auto;
+  max-height: 54vh;
+  padding-right: 2px;
+}
+.talent-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 10px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  background: rgba(16, 36, 32, 0.72);
+  border: 1px solid rgba(244, 239, 228, 0.14);
+}
+.talent-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-right: 10px;
+}
+.talent-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 14px;
+  font-weight: 700;
+  color: #f7f3ea;
+}
+.talent-title em {
+  font-style: normal;
+  font-size: 12px;
+  color: #ffe394;
+  margin-left: 6px;
+}
+.talent-desc {
+  font-size: 12px;
+  color: rgba(244, 239, 228, 0.8);
+  margin-top: 3px;
+  line-height: 1.35;
+}
+.talent-row button {
+  flex: 0 0 auto;
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.talents-foot {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(244, 239, 228, 0.14);
+}
+.onboard-hint {
+  position: fixed;
+  top: 56px;
+  top: calc(env(safe-area-inset-top, 0px) + 56px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 12;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(16, 40, 34, 0.92);
+  border: 1px solid rgba(226, 177, 58, 0.65);
+  color: #fff3cc;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  max-width: calc(100vw - 24px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+}
+.night-now-btn {
+  background: linear-gradient(180deg, #e2b13a, #b8821c);
+  color: #1a1508;
+  border: 1px solid #ffe394;
+  font-weight: 700;
+  margin-bottom: 6px;
+}
+.boss {
+  border: 1px solid rgba(255, 102, 85, 0.65);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+.boss .fill {
+  background: linear-gradient(90deg, #d93838, #ff6b4a);
+}
+@media (max-width: 420px) {
+  .talent-row {
+    padding: 8px;
+  }
+  .talent-desc {
+    font-size: 11px;
+  }
+  .onboard-hint {
+    font-size: 12px;
+    padding: 6px 11px;
+  }
 }

@@ -416,6 +416,35 @@ export function makeFoe(kind: EnemyId): THREE.Group {
     return group;
   }
 
+  if (kind === "ram") {
+    // Heavy armored battering ram with iron-plated roof & spiked bronze head
+    part(group, "#3e2a1e", 1.06, 0.56, 1.54, 0, 0.58, 0);
+    gableRoof(group, 0, 0.86, 0, 1.16, 0.44, 1.48, "#474d5e", "#2b2f3a");
+    part(group, "#b83034", 0.14, 0.9, 0.48, 0, 1.32, 0.35, "", false); // crimson war banner
+    prim(group, cyl, "#6e462a", 0.22, 1.75, 0.22, 0, 0.54, -0.45).rotation.x = Math.PI / 2;
+    prim(group, cone4, metal("#d49b4b", 0.35, 0.7), 0.32, 0.44, 0.32, 0, 0.54, -1.42).rotation.x = -Math.PI / 2;
+    for (const x of [-0.58, 0.58]) {
+      for (const z of [-0.48, 0.48]) {
+        const w = prim(group, cyl, "#232024", 0.26, 0.12, 0.26, x, 0.26, z);
+        w.rotation.z = Math.PI / 2;
+      }
+    }
+    return group;
+  }
+
+  if (kind === "caster") {
+    // Floating hooded shadow caster with glowing violet orb & orbiting shards
+    const shadowOrb = lambert("#b76eff", "#9d4edd", 2.0);
+    prim(group, cone, "#261c3d", 0.44, 1.02, 0.44, 0, 0.62, 0);
+    part(group, "#1b132e", 0.26, 0.26, 0.26, 0, 1.24, 0);
+    prim(group, cone, "#3b235a", 0.3, 0.36, 0.3, 0, 1.48, 0.02);
+    part(group, shadowOrb, 0.08, 0.06, 0.05, -0.07, 1.26, -0.14, "", false);
+    part(group, shadowOrb, 0.08, 0.06, 0.05, 0.07, 1.26, -0.14, "", false);
+    prim(group, oct, shadowOrb, 0.18, 0.22, 0.18, 0.36, 1.38, -0.16, "", false);
+    prim(group, oct, shadowOrb, 0.1, 0.14, 0.1, -0.34, 1.12, 0.12, "", false);
+    return group;
+  }
+
   if (kind === "boss") {
     // Towering dread colossus with horned obsidian crown & glowing fiery fissures
     prim(group, ico, "#2d2846", 1.2, 1.4, 0.96, 0, 1.38, 0);
@@ -424,9 +453,13 @@ export function makeFoe(kind: EnemyId): THREE.Group {
     part(group, eyeGlow, 0.18, 0.11, 0.1, -0.2, 2.48, -0.34, "", false);
     part(group, eyeGlow, 0.18, 0.11, 0.1, 0.2, 2.48, -0.34, "", false);
     part(group, brazierMat, 0.2, 0.56, 0.12, 0, 1.45, -0.5, "", false); // molten chest fissure
-    // Horns
-    prim(group, cone4, rimBone, 0.18, 0.68, 0.18, -0.48, 2.76, -0.04);
-    prim(group, cone4, rimBone, 0.18, 0.68, 0.18, 0.48, 2.76, -0.04);
+    // Dusk Lord spiked obsidian-gold crown & horns
+    const crownGold = metal("#e8b948", 0.32, 0.72);
+    prim(group, cyl, crownGold, 0.46, 0.18, 0.46, 0, 2.72, -0.04, "", false);
+    prim(group, cone4, crownGold, 0.14, 0.48, 0.14, 0, 3.04, -0.26, "", false);
+    prim(group, cone4, rimBone, 0.18, 0.74, 0.18, -0.48, 2.86, -0.04);
+    prim(group, cone4, rimBone, 0.18, 0.74, 0.18, 0.48, 2.86, -0.04);
+    part(group, "#5a1d4a", 1.28, 1.28, 0.16, 0, 1.35, 0.54, "", false); // royal dusk mantle
     // Massive warhammer arm
     part(group, darkIron, 0.38, 1.22, 0.38, 0.92, 1.24, -0.1, "arm");
     part(group, "#b83034", 0.56, 0.44, 0.44, 0.92, 0.62, -0.42);
@@ -713,6 +746,33 @@ export function makeStructure(
         sp.rotation.x = 0.72;
       }
     }
+  } else if (kind === "tower" && branch === "c") {
+    // Icy cyan low-poly crystal Frost Spire
+    const frostStone = "#b8d0dc";
+    const frostDark = "#6e8b9c";
+    const crystalMat = lambert("#7bf3ff", "#38bdf8", 1.25);
+    const crystalDeep = lambert("#38bdf8", "#0ea5e9", 0.85);
+    const h = tier >= 2 ? 2.85 : 2.35;
+    prim(intact, cyl, "#6e7f8c", 0.78, 1.35, 0.78, 0, -0.65, 0, "", false);
+    prim(intact, cyl, frostDark, 0.74, 0.38, 0.74, 0, 0.19, 0);
+    prim(intact, cylTaper, frostStone, 0.56, h, 0.56, 0, 0.38 + h / 2, 0);
+    const topY = 0.38 + h;
+    // Icy parapet & glowing crystal prisms
+    prim(intact, cyl, frostDark, 0.7, 0.24, 0.7, 0, topY, 0);
+    prim(intact, oct, crystalMat, 0.42, tier >= 2 ? 1.18 : 0.92, 0.42, 0, topY + (tier >= 2 ? 0.82 : 0.65), 0, "", false);
+    for (let i = 0; i < 4; i++) {
+      const ang = (i * Math.PI) / 2 + Math.PI / 4;
+      const sx = Math.cos(ang) * 0.46;
+      const sz = Math.sin(ang) * 0.46;
+      prim(intact, cone4, crystalDeep, 0.16, 0.52, 0.16, sx, topY + 0.34, sz, "", false);
+    }
+    if (tier >= 2) {
+      // Orbiting glacier crown crystal shards
+      for (let i = 0; i < 4; i++) {
+        const ang = (i * Math.PI) / 2;
+        prim(intact, oct, crystalMat, 0.13, 0.22, 0.13, Math.cos(ang) * 0.66, topY + 0.95, Math.sin(ang) * 0.66, "", false);
+      }
+    }
   } else if (kind === "tower") {
     const sniper = branch === "b";
     const h = sniper ? 3.2 : branch === "a" ? 2.25 : 2.45;
@@ -813,13 +873,15 @@ export function makeCoin(): THREE.Mesh {
 
 export function makeShot(kind: string): THREE.Mesh {
   const fire = kind === "fire";
+  const frost = kind === "frost";
+  const shadow = kind === "shadow";
   const mark = kind === "mark";
   const enemy = kind === "enemy";
-  const hex = fire ? "#ff8438" : mark ? "#6ef5e8" : enemy ? "#ff5448" : kind === "bolt" ? "#eef4ff" : "#fff0b0";
+  const hex = frost ? "#7bf3ff" : shadow ? "#c77dff" : fire ? "#ff8438" : mark ? "#6ef5e8" : enemy ? "#ff5448" : kind === "bolt" ? "#eef4ff" : "#fff0b0";
   // Bright unlit/emissive projectile so arrows & bolts streak vividly across the night battlefield!
-  const mesh = new THREE.Mesh(box, basic(hex));
-  const heavy = kind === "bolt" || enemy;
-  mesh.scale.set(heavy ? 0.11 : 0.07, heavy ? 0.11 : 0.07, fire ? 0.42 : 0.72);
+  const mesh = new THREE.Mesh(frost || shadow ? oct : box, basic(hex));
+  const heavy = kind === "bolt" || enemy || frost || shadow;
+  mesh.scale.set(heavy ? (frost || shadow ? 0.2 : 0.11) : 0.07, heavy ? (frost || shadow ? 0.2 : 0.11) : 0.07, frost || shadow ? 0.28 : fire ? 0.42 : 0.72);
   return mesh;
 }
 
