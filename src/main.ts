@@ -179,6 +179,9 @@ window.__dusk = {
       return { id: p.id, kind: p.kind, x: p.x, z: p.z, cost, built };
     }),
   coins: () => match.state.coins.length,
+  troops: () => match.state.actors.filter((a) => a.side === "ally" && a.alive).map((a) => ({ id: a.id, unit: a.unit, padId: a.padId, x: a.x, z: a.z, hp: a.hp })),
+  foes: () => match.state.actors.filter((a) => a.side === "enemy" && a.alive).map((a) => ({ id: a.id, kind: a.kind, x: a.x, z: a.z, hp: a.hp })),
+  buildingsDetail: () => match.state.buildings.map((b) => ({ padId: b.padId, kind: b.kind, unit: b.unit, alive: b.alive, hp: b.hp })),
   selfTest: () => selfTest(),
   state: () => ({
     phase: match.state.phase,

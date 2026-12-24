@@ -17,6 +17,9 @@ interface DuskApi {
   kingScreen: () => { x: number; y: number };
   pads: () => { id: string; kind: string; x: number; z: number; cost: number; built: boolean }[];
   coins: () => number;
+  troops: () => { id: number; unit: string | null; padId: string; x: number; z: number; hp: number }[];
+  foes: () => { id: number; kind: string; x: number; z: number; hp: number }[];
+  buildingsDetail: () => { padId: string; kind: string; unit: string | null; alive: boolean; hp: number }[];
   selfTest: () => string[];
   state: () => {
     phase: string;

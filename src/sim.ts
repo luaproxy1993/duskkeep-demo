@@ -1024,7 +1024,7 @@ export class Match {
       return;
     }
     actor.special -= dt;
-    const foe = this.nearestFoe(actor.x, actor.z, actor.follow ? 7.2 : actor.range + 3.4);
+    const foe = this.sortieTarget(actor);
     const dist = foe ? Math.hypot(foe.x - actor.x, foe.z - actor.z) : 99;
     if (actor.unit === "golem" && actor.special <= 0 && foe && dist < actor.aoe + 0.3) {
       for (const other of this.foes()) {
@@ -1057,11 +1057,53 @@ export class Match {
       const d = dist || 1;
       actor.fx = (foe.x - actor.x) / d;
       actor.fz = (foe.z - actor.z) / d;
-    } else if (foe && (actor.follow || Math.hypot(actor.x - actor.homeX, actor.z - actor.homeZ) < 4.1)) {
-      this.move(actor, foe.x, foe.z, speed, dt);
+    } else if (foe) {
+      // Charge out to intercept: no barracks leash while enemies are on the map.
+      const ranged = actor.unit === "crossbow" || actor.unit === "fire";
+      const stop = ranged ? Math.max(1.2, actor.range - 0.6) : 0;
+      if (ranged && dist <= stop + 0.4) {
+        actor.moving = false;
+        const d = dist || 1;
+        actor.fx = (foe.x - actor.x) / d;
+        actor.fz = (foe.z - actor.z) / d;
+        if (actor.cd <= 0) this.allyStrike(actor, foe);
+      } else if (ranged && dist > stop) {
+        const d = dist || 1;
+        this.move(actor, foe.x - ((foe.x - actor.x) / d) * stop, foe.z - ((foe.z - actor.z) / d) * stop, speed, dt);
+      } else {
+        this.move(actor, foe.x, foe.z, speed, dt);
+      }
     } else {
       this.move(actor, tx, tz, speed, dt);
+      // Wave cleared: regroup at the home post and recover.
+      if (Math.hypot(actor.x - tx, actor.z - tz) < 1.2 && actor.hp < actor.max) {
+        actor.hp = Math.min(actor.max, actor.hp + actor.max * 0.12 * dt);
+      }
     }
+  }
+
+  /**
+   * Pick the enemy an allied soldier should intercept. Searches the whole map (no small leash).
+   * Prefers the nearest foe, biased toward enemies closer to the castle so soldiers defend the keep.
+   */
+  private sortieTarget(actor: Actor): Actor | null {
+    const foes = this.foes();
+    if (!foes.length) return null;
+    const castle = this.castle();
+    let best: Actor | null = null;
+    let bestScore = Infinity;
+    for (const foe of foes) {
+      const d = Math.hypot(foe.x - actor.x, foe.z - actor.z);
+      if (d > 48) continue;
+      const dc = castle ? Math.hypot(foe.x - castle.x, foe.z - castle.z) : 0;
+      // Nearby enemies win; among far ones, favour those threatening the castle.
+      const score = d + dc * 0.35;
+      if (score < bestScore) {
+        bestScore = score;
+        best = foe;
+      }
+    }
+    return best;
   }
 
   private allyStrike(actor: Actor, foe: Actor): void {
