@@ -14,6 +14,9 @@ interface DuskApi {
   night: () => void;
   grant: (n: number) => void;
   teleport: (x: number, z: number) => void;
+  kingScreen: () => { x: number; y: number };
+  pads: () => { id: string; kind: string; x: number; z: number; cost: number; built: boolean }[];
+  coins: () => number;
   selfTest: () => string[];
   state: () => {
     phase: string;

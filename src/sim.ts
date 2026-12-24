@@ -162,6 +162,7 @@ export interface MatchState {
   gold: number;
   night: number;
   nightTotal: number;
+  nextWaveIn: number;
   endless: boolean;
   king: Actor;
   actors: Actor[];
@@ -313,7 +314,6 @@ export class Match {
   private nextId = 1;
   private queue: SpawnQ[] = [];
   private phaseT = 0;
-  private tut = 0;
   private goldNag = 0;
   private aegis = false;
   private commandPost: boolean;
@@ -360,11 +360,12 @@ export class Match {
     if (this.mut.has("halfGold")) gold = Math.max(4, Math.round(gold * 0.5));
     const nightTotal = opts.endless ? 0 : opts.level.nights + (this.mut.has("longNights") ? 2 : 0);
     this.state = {
-      phase: "day",
-      light: 0,
+      phase: "night",
+      light: 0.14,
       gold,
       night: 1,
       nightTotal,
+      nextWaveIn: 0,
       endless: opts.endless,
       king,
       actors: [],
@@ -405,7 +406,7 @@ export class Match {
       cost: 0,
     }, 1, null, null, 0);
     this.state.buildings.push(castle);
-    this.refreshPreview();
+    this.beginWave(1, true);
   }
 
   has(perk: PerkId): boolean {
@@ -430,7 +431,8 @@ export class Match {
   }
 
   forceNight(): void {
-    if (this.state.phase === "day") this.beginDusk();
+    if (this.state.phase === "dawn") this.finishDawn();
+    else if (this.state.phase === "day") this.beginWave(this.state.night, false);
   }
 
   buildAll(): void {
@@ -473,7 +475,6 @@ export class Match {
     this.state.king.fz = 0;
     this.state.gold = 6;
     this.state.banner = null;
-    this.tut = 9;
   }
 
   suggest(): { padId: string; x: number; z: number; index: number } | null {
@@ -509,15 +510,18 @@ export class Match {
     }
     if (s.phase === "dusk" || s.phase === "dawn") {
       this.phaseT -= dt;
+      s.nextWaveIn = s.phase === "dawn" ? Math.max(0, this.phaseT) : 0;
       if (this.phaseT <= 0) {
-        if (s.phase === "dusk") this.beginNight();
+        if (s.phase === "dusk") this.beginWave(s.night, false);
         else this.finishDawn();
       }
+    } else {
+      s.nextWaveIn = 0;
     }
     this.fadeLight(dt);
     this.updateKing(dt, controls);
     this.updateBuild(dt, controls);
-    if (controls.skill) this.trySkill();
+    if (controls.skill) this.trySkill(false);
     if (controls.rally) this.toggleGroup(1);
     else if (controls.group) this.toggleGroup(controls.group);
     if (s.phase === "night") this.updateSpawns(dt);
@@ -528,7 +532,7 @@ export class Match {
     this.decay(dt);
     this.separate();
     s.wheat = s.buildings.some((b) => b.kind === "mill" && b.alive && b.tier >= 1);
-    s.canBank = this.opts.endless && s.phase === "day" && s.night > this.level.nights;
+    s.canBank = this.opts.endless && s.phase === "dawn" && s.night >= this.level.nights;
     this.syncBoss();
     if (s.phase === "night" && this.queue.every((q) => q.left <= 0) && !s.actors.some((a) => a.alive && a.side === "enemy")) {
       this.beginDawn();
@@ -539,7 +543,7 @@ export class Match {
 
   actionsFor(padId: string): BuildAction[] {
     const pad = this.levelPads().find((item) => item.id === padId);
-    if (!pad || this.state.phase !== "day") return [];
+    if (!pad || this.state.phase === "win" || this.state.phase === "lose") return [];
     const built = this.building(padId);
     if (pad.kind === "castle") return this.castleActions(built);
     if (pad.kind === "house") return this.tierActions(built, 2, 4, "house", "house-a", "house-b", this.opts.houseBranch);
@@ -549,7 +553,7 @@ export class Match {
       const cost = pad.cost || 4;
       return this.tierActions(built, cost, 4, "wall", "wall-a", "wall-b", this.opts.wallBranch);
     }
-    if (pad.kind === "tower") return this.tierActions(built, 3, 5, "tower", "tower-a", "tower-b", this.opts.towerBranch);
+    if (pad.kind === "tower") return this.tierActions(built, pad.cost || 3, 5, "tower", "tower-a", "tower-b", this.opts.towerBranch);
     if (pad.kind === "barracks") return this.barracksActions(pad.hero ?? false, pad.cost || (pad.hero ? 5 : 4), built);
     return [];
   }
@@ -698,10 +702,10 @@ export class Match {
     } else king.moving = false;
     this.clamp(king);
     const castle = this.castle();
-    if (castle && this.state.phase === "day" && Math.hypot(king.x - castle.x, king.z - castle.z) < 3.8 && king.hp < king.max) {
-      king.hp = Math.min(king.max, king.hp + 14 * dt);
+    if (castle && Math.hypot(king.x - castle.x, king.z - castle.z) < 3.8 && king.hp < king.max && (this.state.phase === "dawn" || king.flash <= 0)) {
+      king.hp = Math.min(king.max, king.hp + (this.state.phase === "dawn" ? 16 : 6) * dt);
     }
-    if (king.cd <= 0 && (this.state.phase === "night" || this.state.phase === "dusk")) {
+    if (king.cd <= 0) {
       const target = this.nearestFoe(king.x, king.z, this.rangeOf(king));
       if (target) {
         if (!moving) {
@@ -724,16 +728,31 @@ export class Match {
         this.state.events.push({ t: "shoot", x: king.x, z: king.z });
       }
     }
+    if (this.state.skillCd <= 0 && this.state.phase === "night") {
+      const nearby = this.foes().filter((f) => Math.hypot(f.x - king.x, f.z - king.z) < 9.5);
+      const closest = nearby[0] ? this.nearestFoe(king.x, king.z, 9.5) : null;
+      if (closest && (nearby.length >= 2 || Math.hypot(closest.x - king.x, closest.z - king.z) < 7.5 || closest.kind === "boss")) {
+        const d = Math.hypot(closest.x - king.x, closest.z - king.z) || 1;
+        if (!moving) {
+          king.fx = (closest.x - king.x) / d;
+          king.fz = (closest.z - king.z) / d;
+        }
+        this.trySkill(true);
+      }
+    }
   }
 
-  private trySkill(): void {
+  private trySkill(auto = false): void {
     const king = this.state.king;
     if (!king.alive || this.state.skillCd > 0) return;
-    if (this.state.phase === "win" || this.state.phase === "lose" || this.state.phase === "day") return;
-    const dash = this.state.weapon === "hunt" ? 4.3 : 2.5;
-    king.x += king.fx * dash;
-    king.z += king.fz * dash;
-    this.clamp(king);
+    if (this.state.phase === "win" || this.state.phase === "lose") return;
+    if (!auto) {
+      const dash = this.state.weapon === "hunt" ? 3.2 : 2.2;
+      king.x += king.fx * dash;
+      king.z += king.fz * dash;
+      this.clamp(king);
+    }
+    king.swing = 0.28;
     if (this.state.weapon === "hunt") {
       for (let i = 0; i < 7; i++) {
         const ang = (i / 7) * Math.PI * 2;
@@ -783,7 +802,7 @@ export class Match {
 
   private updateBuild(dt: number, controls: Controls): void {
     const s = this.state;
-    if (s.phase !== "day") {
+    if (s.phase === "win" || s.phase === "lose" || !s.king.alive) {
       s.hold = null;
       s.focusPad = null;
       s.actions = [];
@@ -793,56 +812,25 @@ export class Match {
     if (focus?.id !== this.focusId) {
       this.focusId = focus?.id ?? null;
       s.arm = 0;
+      s.hold = null;
     }
     s.focusPad = focus?.id ?? null;
     s.actions = focus ? this.actionsFor(focus.id) : [];
     if (controls.choiceHold >= 0 && controls.choiceHold < s.actions.length) s.arm = controls.choiceHold;
-    const tutorialBuilt = s.buildings.some((b) => b.kind !== "castle");
-    if (this.opts.tutorial && s.night === 1) {
-      if (this.tut === 0) {
-        this.say("tut-move");
-        this.tut = 1;
-      } else if (this.tut === 1 && focus && s.bannerT <= 0) {
-        this.say("tut-build");
-        this.tut = 2;
-      } else if (this.tut === 2 && tutorialBuilt && s.bannerT <= 0) {
-        this.say("tut-night");
-        this.tut = 3;
-      }
-    }
-    let buildIndex = -1;
-    if (controls.choiceHold >= 0 && s.actions[controls.choiceHold]) buildIndex = controls.choiceHold;
-    else if ((controls.space || controls.buildButton) && s.actions.length) buildIndex = clamp(s.arm, 0, s.actions.length - 1);
-    if (buildIndex >= 0 && focus) {
-      const action = s.actions[buildIndex];
-      if (s.gold < action.cost) {
-        s.hold = null;
-        if (this.goldNag <= 0) {
-          this.say("no-gold");
-          s.shake = 0.28;
-          this.goldNag = 1.1;
-        }
-      } else {
-        const prev = s.hold && s.hold.mode === "build" ? s.hold.p : 0;
-        const p = Math.min(1, prev + dt / 0.62);
+    if (focus && s.actions.length > 0) {
+      const idx = clamp(s.arm, 0, s.actions.length - 1);
+      const action = s.actions[idx];
+      if (s.gold >= action.cost) {
+        const samePad = s.hold && s.hold.mode === "build" && Math.abs(s.hold.x - focus.x) < 0.05 && Math.abs(s.hold.z - focus.z) < 0.05;
+        const prev = samePad && s.hold ? s.hold.p : 0;
+        const p = Math.min(1, prev + dt / 0.55);
         s.hold = { mode: "build", p, x: focus.x, z: focus.z };
         if (p >= 1) {
           this.apply(focus.id, action);
           s.hold = null;
         }
+        return;
       }
-      return;
-    }
-    const wantNight = controls.nightButton || (controls.space && s.actions.length === 0);
-    if (wantNight) {
-      const prev = s.hold && s.hold.mode === "night" ? s.hold.p : 0;
-      const p = Math.min(1, prev + dt / 0.48);
-      s.hold = { mode: "night", p, x: s.king.x, z: s.king.z };
-      if (p >= 1) {
-        s.hold = null;
-        this.beginDusk();
-      }
-      return;
     }
     s.hold = null;
   }
@@ -872,24 +860,17 @@ export class Match {
     this.state.events.push({ t: "build", x: pad.x, z: pad.z });
   }
 
-  private beginDusk(): void {
-    if (this.state.phase !== "day") return;
-    this.state.phase = "dusk";
-    this.phaseT = 2.05;
-    this.state.hold = null;
-    this.state.events.push({ t: "night", x: this.state.king.x, z: this.state.king.z });
-  }
-
-  private beginNight(): void {
+  private beginWave(n: number, immediate: boolean): void {
     this.state.phase = "night";
+    this.state.nextWaveIn = 0;
     this.aegis = this.has("aegis");
-    this.say("night", { n: this.state.night });
-    this.queue = this.waveFor(this.state.night).map((group) => ({
+    const groups = this.waveFor(n);
+    this.queue = groups.map((group, idx) => ({
       type: group.type,
       path: group.path,
       left: group.count,
       every: Math.max(0.35, group.gap),
-      t: group.delay,
+      t: immediate && idx === 0 ? Math.min(group.delay, 0.8) : group.delay,
       boss: group.boss,
     }));
   }
@@ -897,7 +878,8 @@ export class Match {
   private beginDawn(): void {
     if (this.state.phase !== "night") return;
     this.state.phase = "dawn";
-    this.phaseT = 2.15;
+    this.phaseT = 4.0;
+    this.state.nextWaveIn = 4.0;
     if (this.has("mender")) {
       for (const building of this.state.buildings) {
         if (building.alive) building.hp = Math.min(building.max, building.hp + building.max * 0.2);
@@ -935,15 +917,14 @@ export class Match {
     for (const building of this.state.buildings) {
       if (building.kind === "barracks" && building.alive) this.refill(building);
     }
-    this.say("dawn");
+    this.refreshPreview();
     this.state.events.push({ t: "dawn", x: this.state.king.x, z: this.state.king.z });
   }
 
   private finishDawn(): void {
     if (this.state.endless || this.state.night < this.state.nightTotal) {
       this.state.night += 1;
-      this.state.phase = "day";
-      this.refreshPreview();
+      this.beginWave(this.state.night, false);
       return;
     }
     this.win();
@@ -1375,13 +1356,14 @@ export class Match {
         const dx = king.x - coin.x;
         const dz = king.z - coin.z;
         const dist = Math.hypot(dx, dz);
-        if (dist < 2.55 || coin.age > 7) {
-          const pull = dist < 2.55 ? 9 : 2.4;
+        if (dist < 4.4 || coin.age > 10) {
+          const pull = dist < 4.4 ? 14.5 : 4.2;
           coin.x += (dx / (dist || 1)) * pull * dt;
           coin.z += (dz / (dist || 1)) * pull * dt;
         }
-        if (dist < 0.55) {
+        if (dist < 0.72) {
           this.state.gold += coin.value;
+          this.float(king.x, king.z, "+" + coin.value);
           this.state.events.push({ t: "coin", x: king.x, z: king.z });
           continue;
         }
@@ -1401,7 +1383,12 @@ export class Match {
   }
 
   private fadeLight(dt: number): void {
-    const target = this.state.phase === "night" || this.state.phase === "dusk" || this.state.phase === "lose" ? 1 : 0;
+    const target =
+      this.state.phase === "lose"
+        ? 0.38
+        : this.state.phase === "night" || this.state.phase === "dusk"
+          ? 0.14 + Math.min(0.22, (this.state.night - 1) * 0.035)
+          : 0;
     this.state.light += (target - this.state.light) * (1 - Math.exp(-dt * 1.7));
   }
 
@@ -1733,12 +1720,13 @@ export class Match {
     const king = this.state.king;
     let best: { id: string; x: number; z: number; d: number } | null = null;
     for (const pad of this.levelPads()) {
+      if (this.actionsFor(pad.id).length === 0) continue;
       let dist = Math.hypot(king.x - pad.x, king.z - pad.z);
-      let limit = pad.kind === "castle" ? 3.35 : 1.62;
+      let limit = pad.kind === "castle" ? 3.35 : 2.15;
       if (pad.kind === "wall") {
         const [a, b] = wallEnds(pad.x, pad.z, pad.rot, pad.len);
         dist = distPointSeg(king.x, king.z, a.x, a.z, b.x, b.z).d;
-        limit = 1.45;
+        limit = 1.85;
       }
       if (dist < limit && (!best || dist < best.d)) best = { id: pad.id, x: pad.x, z: pad.z, d: dist };
     }
@@ -1905,7 +1893,7 @@ export class Match {
         this.spawnEnemy("slimelet", actor.pathId, actor.pi, actor.x + 0.4, actor.z, null);
         this.spawnEnemy("slimelet", actor.pathId, actor.pi, actor.x - 0.35, actor.z + 0.2, null);
       }
-      const chance = actor.kind === "boss" ? 1 : actor.elite ? 1 : this.has("bounty") ? 0.42 : 0.12;
+      const chance = actor.kind === "boss" ? 1 : actor.elite ? 1 : this.state.night === 1 ? 1 : this.has("bounty") ? 0.95 : 0.8;
       if (this.rng() < chance) {
         const value = actor.kind === "boss" ? 6 : actor.elite ? 3 : 1;
         this.dropCoin(actor.x, actor.z, value);

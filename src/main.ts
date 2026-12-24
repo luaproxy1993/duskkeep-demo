@@ -94,6 +94,7 @@ let match = new Match(optsFor(getLevel(1)));
 let selected = firstUnlocked();
 let playing = false;
 let helpOpen = false;
+let pauseOpen = false;
 let committed = false;
 let snap = true;
 let lookX = 0;
@@ -126,7 +127,7 @@ document.addEventListener("visibilitychange", () => audio.suspendIfHidden());
 window.addEventListener("pointerdown", () => audio.unlock(), { passive: true });
 window.addEventListener("keydown", (event) => {
   audio.unlock();
-  if (event.code === "Escape" && helpOpen) setHelp(false);
+  if (event.code === "Escape") { if (helpOpen) setHelp(false); else if (playing) setPause(!pauseOpen); }
 });
 resize();
 renderer.setAnimationLoop(loop);
@@ -164,6 +165,20 @@ window.__dusk = {
     ensurePlay();
     match.teleport(x, z);
   },
+  kingScreen: () => {
+    const k = match.state.king;
+    const v = new THREE.Vector3(k.x, terrain.height(k.x, k.z), k.z);
+    v.project(camera);
+    return { x: v.x, y: v.y };
+  },
+  pads: () =>
+    match.level.pads.map((p) => {
+      const built = match.state.buildings.some((b) => b.padId === p.id);
+      const actions = match.actionsFor(p.id);
+      const cost = actions.length ? Math.min(...actions.map((a) => a.cost)) : p.cost;
+      return { id: p.id, kind: p.kind, x: p.x, z: p.z, cost, built };
+    }),
+  coins: () => match.state.coins.length,
   selfTest: () => selfTest(),
   state: () => ({
     phase: match.state.phase,
@@ -268,6 +283,7 @@ function loadLevel(id: number): void {
   previewSig = "";
   acc = 0;
   snap = true;
+  aimCamera(0);
 }
 
 function clearDyn(): void {
@@ -302,8 +318,11 @@ function startPlay(force = false): void {
   loadLevel(selected);
   playing = true;
   setHelp(false);
+  setPause(false);
   audio.unlock();
   document.body.dataset.mode = "play";
+  snap = true;
+  aimCamera(0);
 }
 
 function ensurePlay(): void {
@@ -314,9 +333,11 @@ function loop(now: number): void {
   if (lost) return;
   const dt = Math.min(0.05, time === 0 ? 1 / 60 : (now - time) / 1000 || 1 / 60);
   time = now;
-  if (playing && !helpOpen) {
-    input.choiceMode = match.state.phase === "day" && match.state.actions.length > 1;
-    const controls = input.snapshot();
+  if (playing && !helpOpen && !pauseOpen) {
+    input.choiceMode = match.state.actions.length > 1;
+    const raw = input.snapshot();
+    const worldMove = projectScreenMove(raw.moveX, raw.moveZ);
+    const controls: Controls = { ...raw, moveX: worldMove.moveX, moveZ: worldMove.moveZ };
     stepMatch(dt, controls);
     input.endFrame();
     for (const event of match.consumeEvents()) audio.play(event.t);
@@ -526,7 +547,7 @@ function syncBuildings(): void {
 }
 
 function syncPads(): void {
-  const day = match.state.phase === "day";
+  const active = match.state.phase !== "win" && match.state.phase !== "lose";
   for (const pad of match.level.pads) {
     const built = match.state.buildings.some((building) => building.padId === pad.id);
     const open = padOpen(pad);
@@ -539,13 +560,14 @@ function syncPads(): void {
     view.visible = open && !built;
     if (!view.visible) continue;
     view.position.set(pad.x, terrain.height(pad.x, pad.z), pad.z);
-    const focus = match.state.focusPad === pad.id;
-    const pulse = focus && !reduce ? 1 + Math.sin(time * 0.004) * 0.06 : 1;
-    view.scale.setScalar((focus ? 1.18 : 1) * pulse);
-    const actions = day ? match.actionsFor(pad.id) : [];
+    const actions = active ? match.actionsFor(pad.id) : [];
     const cost = actions.length ? Math.min(...actions.map((action) => action.cost)) : 0;
-    const text = cost > 0 ? `${cost}` : "";
-    ensurePrice(view, text, cost > 0 && match.state.gold >= cost);
+    const affordable = cost > 0 && match.state.gold >= cost;
+    const focus = match.state.focusPad === pad.id;
+    const pulse = (focus || affordable) && !reduce ? 1 + Math.sin(time * (focus ? 0.006 : 0.0042)) * (focus ? 0.08 : 0.055) : 1;
+    view.scale.setScalar((focus ? 1.2 : affordable ? 1.07 : 1) * pulse);
+    const label = cost > 0 ? `${cost}` : "";
+    ensurePrice(view, label, affordable);
   }
 }
 
@@ -638,7 +660,7 @@ function syncFloats(): void {
 }
 
 function syncPreviews(): void {
-  const show = match.state.phase === "day";
+  const show = match.state.phase === "dawn";
   const sig = show ? JSON.stringify(match.state.previews) : "";
   if (sig === previewSig) return;
   clearPreviews();
@@ -753,11 +775,27 @@ function syncRings(): void {
   }
   const focusId = match.state.focusPad;
   const pad = match.level.pads.find((item) => item.id === focusId);
-  focusRing.visible = Boolean(pad) && match.state.phase === "day";
+  focusRing.visible = Boolean(pad) && match.state.actions.length > 0;
   if (pad) {
     focusRing.position.set(pad.x, terrain.height(pad.x, pad.z) + 0.08, pad.z);
     focusRing.scale.setScalar(pad.kind === "wall" ? 1.8 : 1.25);
   }
+}
+
+function projectScreenMove(sx: number, sy: number): { moveX: number; moveZ: number } {
+  if (Math.abs(sx) < 1e-4 && Math.abs(sy) < 1e-4) return { moveX: 0, moveZ: 0 };
+  let fx = lookX - camera.position.x;
+  let fz = lookZ - camera.position.z;
+  const flen = Math.hypot(fx, fz) || 1;
+  fx /= flen;
+  fz /= flen;
+  // right = normalize(cross(forward, (0, 1, 0))) = (-fz, 0, fx)
+  const rx = -fz;
+  const rz = fx;
+  return {
+    moveX: rx * sx + fx * sy,
+    moveZ: rz * sx + fz * sy,
+  };
 }
 
 function aimCamera(dt: number): void {
@@ -865,14 +903,16 @@ function mixHex(out: THREE.Color, a: string, b: string, t: number): void {
 
 function syncHud(): void {
   const state = match.state;
-  ui.gold.textContent = `${state.gold} ${copy.gold}`;
-  ui.night.textContent = copy.nightLabel(state.night, state.nightTotal, state.endless);
-  ui.phase.textContent = phaseText(state.phase);
-  const pct = state.king.max > 0 ? Math.round((state.king.hp / state.king.max) * 100) : 0;
-  ui.hp.textContent = `${copy.king} ${pct}%`;
-  const banner = state.banner && state.bannerT > 0 ? copy.banner(state.banner.id, state.banner.n, state.banner.name, isMobile()) : "";
-  ui.banner.hidden = !banner;
-  ui.banner.textContent = banner;
+  ui.gold.textContent = `🪙 ${state.gold}`;
+  const waveBase = state.endless
+    ? `${text("波次", "Wave")} ${state.night}`
+    : `${text("波次", "Wave")} ${state.night}/${state.nightTotal}`;
+  ui.night.textContent = state.phase === "dawn" && state.nextWaveIn > 0.2
+    ? `${waveBase} · ${Math.ceil(state.nextWaveIn)}s`
+    : waveBase;
+  const castle = state.buildings.find((b) => b.kind === "castle");
+  const hpPct = castle && castle.max > 0 ? Math.max(0, Math.round((castle.hp / castle.max) * 100)) : 0;
+  ui.hp.textContent = `🏰 ${hpPct}%`;
   ui.down.hidden = state.king.alive || state.kingDown <= 0;
   ui.down.textContent = copy.down(state.kingDown);
   if (state.boss) {
@@ -880,29 +920,13 @@ function syncHud(): void {
     ui.bossName.textContent = copy.bossPhase(state.boss.name, state.boss.phase);
     ui.bossFill.style.width = `${Math.round((state.boss.hp / state.boss.max) * 100)}%`;
   } else ui.boss.hidden = true;
-  const day = state.phase === "day";
-  ui.build.hidden = !day;
-  ui.nightBtn.hidden = !day;
-  ui.skill.disabled = state.phase === "day" || state.phase === "dawn" || state.skillCd > 0.15;
-  ui.skill.textContent = state.skillCd > 0.15 ? state.skillCd.toFixed(0) : copy.skill;
-  const troops = state.actors.filter((actor) => actor.side === "ally");
-  const loose = troops.some((actor) => !actor.follow);
-  ui.rally.textContent = troops.length === 0 ? copy.rally : loose ? copy.follow : copy.stay;
-  ui.bank.hidden = !state.canBank;
-  const nightP = state.hold && state.hold.mode === "night" ? state.hold.p : 0;
-  ui.nightFill.style.width = `${Math.round(nightP * 100)}%`;
-  const buildP = state.hold && state.hold.mode === "build" ? state.hold.p : 0;
-  ui.buildFill.style.width = `${Math.round(buildP * 100)}%`;
-  ui.swapM.hidden = !day || !hasUnit("knight", save);
-  ui.swapR.hidden = !day || !(hasUnit("fire", save) && hasUnit("crossbow", save));
-  ui.swapM.textContent = state.meleeAlt ? text("长矛", "Spear") : text("骑士", "Knight");
-  ui.swapR.textContent = state.rangedAlt ? text("弩", "Bow") : text("火矢", "Fire");
   syncChoices();
   syncResult();
 }
 
 function syncChoices(): void {
-  const actions = match.state.phase === "day" ? match.state.actions : [];
+  // Only show compact branch pills when standing on a multi-branch upgrade pad (2+ choices)
+  const actions = match.state.actions.length > 1 ? match.state.actions : [];
   const sig = actions.map((action) => action.key + ":" + action.cost).join("|");
   if (sig !== choiceSig) {
     choiceSig = sig;
@@ -932,9 +956,8 @@ function syncChoices(): void {
     btn.classList.toggle("armed", index === match.state.arm);
     btn.disabled = !action || match.state.gold < action.cost;
     const fill = btn.querySelector("span");
-    const p = match.state.hold && match.state.hold.mode === "build" && index === (match.state.arm || 0) ? match.state.hold.p : 0;
-    const use = match.state.hold && match.state.hold.mode === "build" && (match.state.actions.length === 1 || index === match.state.arm) ? match.state.hold.p : p;
-    if (fill) fill.style.width = `${Math.round(use * 100)}%`;
+    const p = match.state.hold && match.state.hold.mode === "build" && index === match.state.arm ? match.state.hold.p : 0;
+    if (fill) fill.style.width = `${Math.round(p * 100)}%`;
   });
 }
 
@@ -956,15 +979,6 @@ function syncResult(): void {
     copy.resultScore(result.score),
   ].join("\n");
   ui.next.hidden = !(result.win && match.level.id < 10);
-}
-
-function phaseText(phase: string): string {
-  if (phase === "night") return copy.phaseNight;
-  if (phase === "dusk") return copy.phaseDusk;
-  if (phase === "dawn") return copy.phaseDawn;
-  if (phase === "win") return copy.resultWin;
-  if (phase === "lose") return copy.resultLose;
-  return copy.phaseDay;
 }
 
 function text(zh: string, en: string): string {
@@ -1044,25 +1058,15 @@ function escapeText(value: string): string {
 function mountUi(): {
   menu: HTMLElement;
   result: HTMLElement;
+  pause: HTMLElement;
   gold: HTMLElement;
   night: HTMLElement;
-  phase: HTMLElement;
   hp: HTMLElement;
-  banner: HTMLElement;
   down: HTMLElement;
   boss: HTMLElement;
   bossName: HTMLElement;
   bossFill: HTMLElement;
   choices: HTMLElement;
-  build: HTMLButtonElement;
-  nightBtn: HTMLButtonElement;
-  skill: HTMLButtonElement;
-  rally: HTMLButtonElement;
-  bank: HTMLButtonElement;
-  swapM: HTMLButtonElement;
-  swapR: HTMLButtonElement;
-  buildFill: HTMLElement;
-  nightFill: HTMLElement;
   resultTitle: HTMLElement;
   resultBody: HTMLElement;
   next: HTMLButtonElement;
@@ -1071,37 +1075,20 @@ function mountUi(): {
   hud.id = "hud";
   hud.innerHTML = `
     <div class="top">
-      <span class="pill" id="gold"></span>
-      <span class="pill" id="night"></span>
-      <span class="pill" id="phase"></span>
-      <span class="pill" id="hp"></span>
+      <div class="status-pills">
+        <span class="pill" id="gold"></span>
+        <span class="pill" id="night"></span>
+        <span class="pill" id="hp"></span>
+      </div>
+      <button type="button" class="menu-btn" id="pauseBtn" aria-label="${text("菜单", "Menu")}">☰</button>
     </div>
     <div class="boss" id="boss" hidden>
       <div id="bossName"></div>
       <div class="track"><div class="fill" id="bossFill"></div></div>
     </div>
-    <div class="banner" id="banner" hidden></div>
     <div class="down" id="down" hidden></div>
     <div class="stick" id="stick"><div class="knob"></div></div>
-    <div class="dock">
-      <div id="choices"></div>
-      <div class="row">
-        <button type="button" id="skill">${copy.skill}</button>
-        <button type="button" id="rally">${copy.rally}</button>
-        <button type="button" id="build">${copy.buildBtn}<span class="holdmeter"><span id="buildFill"></span></span></button>
-        <button type="button" id="nightBtn">${copy.nightBtn}<span class="holdmeter"><span id="nightFill"></span></span></button>
-        <button type="button" id="bank" hidden>${copy.bank}</button>
-      </div>
-      <div class="row">
-        <button type="button" class="tight" data-group="1">${text("全军", "All")}</button>
-        <button type="button" class="tight" data-group="2">${text("近战", "Melee")}</button>
-        <button type="button" class="tight" data-group="3">${text("远程", "Ranged")}</button>
-        <button type="button" class="tight" data-group="4">${text("魔像", "Golem")}</button>
-        <button type="button" class="tight" id="swapM" hidden></button>
-        <button type="button" class="tight" id="swapR" hidden></button>
-        <button type="button" class="tight help-inline" id="helpBtn">${copy.help}</button>
-      </div>
-    </div>`;
+    <div class="choice-bar" id="choices"></div>`;
   const menu = document.createElement("div");
   menu.id = "menu";
   menu.className = "panel";
@@ -1117,49 +1104,41 @@ function mountUi(): {
       <button type="button" id="retryBtn">${copy.retry}</button>
       <button type="button" id="mapBtn">${copy.map}</button>
     </div>`;
+  const pause = document.createElement("div");
+  pause.id = "pause";
+  pause.className = "card";
+  pause.hidden = true;
+  pause.innerHTML = `
+    <h2>${text("暂停", "Paused")}</h2>
+    <div class="row">
+      <button type="button" id="resumeBtn" class="primary">${copy.resume}</button>
+      <button type="button" id="pauseRetryBtn">${copy.retry}</button>
+      <button type="button" id="pauseMapBtn">${copy.map}</button>
+    </div>`;
   const help = document.createElement("div");
   help.id = "help";
   help.className = "card";
   help.hidden = true;
   help.innerHTML = `<h2>${copy.help}</h2><pre id="helpBody"></pre><button type="button" id="helpClose">${copy.close}</button>`;
-  app!.append(hud, menu, result, help);
+  app!.append(hud, menu, result, pause, help);
   const q = <T extends HTMLElement>(id: string) => {
     const node = document.getElementById(id);
     if (!node) throw new Error("missing " + id);
     return node as T;
   };
   const stick = q<HTMLElement>("stick");
-  const build = q<HTMLButtonElement>("build");
-  const nightBtn = q<HTMLButtonElement>("nightBtn");
-  const skill = q<HTMLButtonElement>("skill");
-  const rally = q<HTMLButtonElement>("rally");
-  const bank = q<HTMLButtonElement>("bank");
   const choices = q<HTMLElement>("choices");
   input.bindStick(stick);
-  input.bindHold(build, "build");
-  input.bindHold(nightBtn, "night");
-  input.bindTap(skill, () => {
-    input.skill = true;
+  q<HTMLButtonElement>("pauseBtn").addEventListener("click", () => setPause(!pauseOpen));
+  q<HTMLButtonElement>("resumeBtn").addEventListener("click", () => setPause(false));
+  q<HTMLButtonElement>("pauseRetryBtn").addEventListener("click", () => startPlay(true));
+  q<HTMLButtonElement>("pauseMapBtn").addEventListener("click", () => {
+    setPause(false);
+    playing = false;
+    loadLevel(selected);
+    paintMenu();
+    document.body.dataset.mode = "menu";
   });
-  input.bindTap(rally, () => {
-    input.rally = true;
-  });
-  input.bindTap(bank, () => {
-    input.bank = true;
-  });
-  input.bindTap(q("swapM"), () => {
-    input.swapMelee = true;
-  });
-  input.bindTap(q("swapR"), () => {
-    input.swapRanged = true;
-  });
-  input.bindTap(q("helpBtn"), () => setHelp(true));
-  for (const btn of hud.querySelectorAll<HTMLButtonElement>("[data-group]")) {
-    input.bindTap(btn, () => {
-      const group = Number(btn.dataset.group);
-      if (group === 1 || group === 2 || group === 3 || group === 4) input.group = group;
-    });
-  }
   choices.addEventListener("pointerdown", (event) => {
     const btn = (event.target as HTMLElement).closest<HTMLElement>("[data-choice]");
     if (!btn) return;
@@ -1186,31 +1165,21 @@ function mountUi(): {
   });
   q<HTMLButtonElement>("helpClose").addEventListener("click", () => setHelp(false));
   const helpBody = q<HTMLElement>("helpBody");
-  helpBody.textContent = copy.helpBody + (copy.lang === "zh"
-    ? "\n声音是运行时合成的，没有外购曲子。"
-    : "\nThe sounds are synthesized here. No purchased music.");
+  helpBody.textContent = copy.lang === "zh"
+    ? ["拖动摇杆（或 WASD / 方向键）控制国王走位。", "国王会自动射箭并按冷却释放箭雨技能；击败敌人掉落金币，靠近自动拾取。", "走到发光且金币足够的地块旁会自动读圈建造或升级。"].join("\n")
+    : ["Drag the joystick (or WASD / Arrow keys) to move the King.", "The King auto-fires arrows and skills; defeated enemies drop gold coins that magnet to you.", "Walk onto any glowing affordable pad to auto-build or upgrade."].join("\n");
   return {
     menu,
     result,
+    pause,
     gold: q("gold"),
     night: q("night"),
-    phase: q("phase"),
     hp: q("hp"),
-    banner: q("banner"),
     down: q("down"),
     boss: q("boss"),
     bossName: q("bossName"),
     bossFill: q("bossFill"),
     choices,
-    build,
-    nightBtn,
-    skill,
-    rally,
-    bank,
-    swapM: q("swapM"),
-    swapR: q("swapR"),
-    buildFill: q("buildFill"),
-    nightFill: q("nightFill"),
     resultTitle: q("resultTitle"),
     resultBody: q("resultBody"),
     next: q("nextBtn"),
@@ -1220,6 +1189,12 @@ function mountUi(): {
 function setHelp(open: boolean): void {
   helpOpen = open;
   const node = document.getElementById("help");
+  if (node) node.hidden = !open;
+}
+
+function setPause(open: boolean): void {
+  pauseOpen = open;
+  const node = document.getElementById("pause");
   if (node) node.hidden = !open;
 }
 
@@ -1308,6 +1283,17 @@ function selfTest(): string[] {
     if (level.waves.length < level.nights) issues.push("level " + level.id + " waves " + level.waves.length + " < nights " + level.nights);
   }
   try {
+    // Test 1: Immediate Wave 1 invasion without pressing any night button
+    const l1 = new Match(optsFor(getLevel(1)));
+    const blank = emptyControls();
+    let l1Spawned = false;
+    for (let i = 0; i < 60; i++) {
+      l1.step(0.1, blank);
+      if (l1.state.actors.some((actor) => actor.side === "enemy")) l1Spawned = true;
+    }
+    if (!l1Spawned) issues.push("level 1 did not auto-spawn enemies");
+
+    // Test 2: Level 3 all building kinds & troops + combat
     const level = getLevel(3);
     const opts = optsFor(level);
     opts.unlockAll = true;
@@ -1327,14 +1313,12 @@ function selfTest(): string[] {
     for (const kind of kinds) if (!built.has(kind)) issues.push("level 3 did not build " + kind);
     const units = new Set(probe.state.actors.map((actor) => actor.unit).filter((unit): unit is UnitId => Boolean(unit)));
     if (!units.has("spear") && !units.has("knight") && !units.has("crossbow") && !units.has("fire")) issues.push("no troops");
-    probe.forceNight();
-    const blank = emptyControls();
     let spawned = false;
-    for (let i = 0; i < 240; i++) {
+    for (let i = 0; i < 160; i++) {
       probe.step(0.1, blank);
       if (probe.state.actors.some((actor) => actor.side === "enemy")) spawned = true;
     }
-    if (!spawned) issues.push("night spawned no enemies");
+    if (!spawned) issues.push("level 3 spawned no enemies");
     if (probe.state.king.hp <= 0 && probe.state.phase !== "lose") issues.push("king state");
   } catch (error) {
     issues.push("sim " + String(error));

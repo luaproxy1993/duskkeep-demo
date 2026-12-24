@@ -56,7 +56,7 @@ export const LEVELS: LevelDef[] = [
     blurb: "东边一条土路。先把墙和塔立上，再自己射。",
     biome: "valley",
     nights: 6,
-    startGold: 8,
+    startGold: 2,
     seed: 11,
     ...SPAN,
     castle: { x: -5, z: 0 },
@@ -71,15 +71,15 @@ export const LEVELS: LevelDef[] = [
       pad("h1", "house", -8.3, -3.3),
       pad("h2", "house", -8.2, 3.5),
       wall("w1", 2.5, 0.35, -5, -0.4, 7.2, 4),
-      pad("t1", "tower", -0.3, -3.7),
+      pad("t1", "tower", -0.6, -2.5, { cost: 3 }),
       pad("b1", "barracks", -2.4, 4.5),
     ],
     paths: [
       {
         id: "e",
         points: [
-          { x: 15.2, z: 0.7 },
-          { x: 8, z: 0.85 },
+          { x: 11.8, z: 0.7 },
+          { x: 6.5, z: 0.75 },
           { x: 2.5, z: 0.35 },
           { x: -1, z: 0 },
           { x: -5, z: 0 },
@@ -87,7 +87,7 @@ export const LEVELS: LevelDef[] = [
       },
     ],
     waves: [
-      [g("e", "barrel", 6, 0, 0.9)],
+      [g("e", "barrel", 6, 0.4, 1.05)],
       [g("e", "barrel", 8, 0, 0.8)],
       [g("e", "barrel", 11, 0, 0.7)],
       [g("e", "barrel", 8, 0, 0.72), g("e", "barrel", 8, 6, 0.7)],

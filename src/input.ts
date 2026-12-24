@@ -66,13 +66,22 @@ export class InputController {
 
   bindStick(el: HTMLElement): void {
     const knob = () => el.querySelector(".knob") as HTMLElement | null;
+    const max = 46;
     const move = (event: PointerEvent) => {
       if (event.pointerId !== this.stickPointer) return;
+      event.preventDefault();
       const dx = event.clientX - this.stickOrigin.x;
       const dy = event.clientY - this.stickOrigin.y;
-      const max = 46;
-      const len = Math.hypot(dx, dy) || 1;
+      const len = Math.hypot(dx, dy);
+      if (len < 3) {
+        this.stickX = 0;
+        this.stickY = 0;
+        const node = knob();
+        if (node) node.style.transform = "translate(0px, 0px)";
+        return;
+      }
       const clamped = Math.min(max, len);
+      // Screen-space input: stickX > 0 is screen RIGHT, stickY > 0 is screen UP (-dy)
       this.stickX = (dx / len) * (clamped / max);
       this.stickY = -(dy / len) * (clamped / max);
       const node = knob();
@@ -82,6 +91,7 @@ export class InputController {
       event.preventDefault();
       this.stickPointer = event.pointerId;
       this.stickOrigin = { x: event.clientX, y: event.clientY };
+      el.classList.add("active");
       try { el.setPointerCapture(event.pointerId); } catch {}
       move(event);
     });
@@ -91,36 +101,12 @@ export class InputController {
       this.stickPointer = -1;
       this.stickX = 0;
       this.stickY = 0;
+      el.classList.remove("active");
       const node = knob();
       if (node) node.style.transform = "translate(0px, 0px)";
     };
     el.addEventListener("pointerup", end);
     el.addEventListener("pointercancel", end);
-  }
-
-  bindHold(el: HTMLElement, which: "build" | "night" | "choice", index = 0): void {
-    const set = (on: boolean) => {
-      if (which === "build") this.buildButton = on;
-      else if (which === "night") this.nightButton = on;
-      else this.choiceHold = on ? index : this.choiceHold === index ? -1 : this.choiceHold;
-    };
-    el.addEventListener("pointerdown", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      try { el.setPointerCapture(event.pointerId); } catch {}
-      set(true);
-    });
-    const clear = () => set(false);
-    el.addEventListener("pointerup", clear);
-    el.addEventListener("pointercancel", clear);
-  }
-
-  bindTap(el: HTMLElement, fn: () => void): void {
-    el.addEventListener("pointerdown", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      fn();
-    });
   }
 
   snapshot(): Controls {
